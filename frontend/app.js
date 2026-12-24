@@ -9,6 +9,7 @@ const REFRESH_INTERVAL_MS = 20000;
 const MOVE_DEBOUNCE_MS = 300;
 const LATE_THRESHOLD_MIN = 5;
 const LABELS_MIN_ZOOM = 10;
+const COVERAGE_MARGIN_KM = 30;
 const KM_PER_DEGREE_LAT = 111.32;
 
 const statusEl = document.getElementById("status");
@@ -37,6 +38,26 @@ L.tileLayer("https://{s}.tiles.openrailwaymap.org/standard/{z}/{x}/{y}.png", {
   opacity: 0.9,
   attribution: '<a href="https://www.openrailwaymap.org/">OpenRailwayMap</a> (CC-BY-SA)',
 }).addTo(map);
+
+let coverageBounds = null;
+
+function limitZoomOutToCoverage() {
+  if (!coverageBounds) return;
+  map.setMinZoom(0);
+  map.setMinZoom(map.getBoundsZoom(coverageBounds));
+}
+
+async function loadCoverage() {
+  if (coverageBounds) return;
+  const res = await fetch("/api/v1/coverage");
+  if (!res.ok) return;
+  const [minLon, minLat, maxLon, maxLat] = (await res.json()).bbox;
+  coverageBounds = boundsAround({ lon: minLon, lat: minLat }, COVERAGE_MARGIN_KM)
+    .extend(boundsAround({ lon: maxLon, lat: maxLat }, COVERAGE_MARGIN_KM));
+  limitZoomOutToCoverage();
+}
+
+map.on("resize", limitZoomOutToCoverage);
 
 const userLocationLayer = L.layerGroup().addTo(map);
 let locationWatchId = null;
@@ -521,6 +542,7 @@ async function refresh() {
   clearTimeout(refreshTimer);
   inFlight?.abort();
   inFlight = new AbortController();
+  loadCoverage().catch(() => null);
   try {
     if (followed?.trainId) await trackFollowedTrain().catch(() => null);
     refreshRouteDialog().catch(() => null);

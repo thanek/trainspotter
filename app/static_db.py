@@ -486,6 +486,13 @@ class StaticData:
         return None
 
     @staticmethod
+    def track_extent(con: sqlite3.Connection) -> BBox | None:
+        extent = con.execute(
+            "SELECT MIN(min_lon), MIN(min_lat), MAX(max_lon), MAX(max_lat) FROM track_rtree"
+        ).fetchone()
+        return None if extent[0] is None else BBox(*extent)
+
+    @staticmethod
     def runs_on(con: sqlite3.Connection, service_id: str, service_date: str) -> bool:
         return con.execute(
             "SELECT 1 FROM service_dates WHERE date=? AND service_id=?", (service_date, service_id)

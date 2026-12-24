@@ -14,7 +14,7 @@ from . import service
 from .config import settings
 from .geo import BBox
 from .gps import SOURCES
-from .models import NearestTrack, SearchResponse, SearchResult, SourceInfo, StationInfo, TrainCollection
+from .models import Coverage, NearestTrack, SearchResponse, SearchResult, SourceInfo, StationInfo, TrainCollection
 from .static_db import NotReady
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -107,6 +107,14 @@ async def nearest_track(lat: float = Query(..., ge=-90, le=90), lon: float = Que
     if track is None:
         raise HTTPException(404, "Brak linii kolejowej w promieniu 100 km")
     return track
+
+
+@app.get("/api/v1/coverage", response_model=Coverage)
+async def coverage():
+    area = await service.coverage()
+    if area is None:
+        raise HTTPException(404, "Rozkład nie zawiera linii kolejowych")
+    return area
 
 
 @app.get("/api/v1/sources", response_model=list[SourceInfo])

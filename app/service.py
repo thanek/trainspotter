@@ -463,6 +463,21 @@ async def nearest_track(lat: float, lon: float) -> dict | None:
     return await asyncio.to_thread(_nearest_track, lat, lon)
 
 
+def _coverage() -> dict | None:
+    if not static.schema_is_current():
+        raise NotReady()
+    with static.connect() as con:
+        extent = static.track_extent(con)
+    if extent is None:
+        return None
+    return {"bbox": [round(x, 4) for x in (extent.min_lon, extent.min_lat, extent.max_lon, extent.max_lat)]}
+
+
+async def coverage() -> dict | None:
+    _require_static()
+    return await asyncio.to_thread(_coverage)
+
+
 STATION_BOARD_LIMIT = 8
 STATION_BOARD_LOOKAHEAD_S = 4 * 3600
 

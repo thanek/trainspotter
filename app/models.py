@@ -96,6 +96,10 @@ class NearestTrack(BaseModel):
     coordinates: tuple[float, float] = Field(description="Najbliższy punkt toru: lon, lat")
 
 
+class Coverage(BaseModel):
+    bbox: tuple[float, float, float, float] = Field(description="minLon, minLat, maxLon, maxLat (WGS84)")
+
+
 class StationResult(StationInfo):
     exactMatch: bool = Field(description="Nazwa stacji jest dokładnie frazą wyszukiwania")
 

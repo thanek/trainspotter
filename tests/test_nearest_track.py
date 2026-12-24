@@ -2,7 +2,7 @@ import sqlite3
 
 import pytest
 
-from app.geo import nearest_point_on_segment
+from app.geo import BBox, nearest_point_on_segment
 from app.static_db import SCHEMA, StaticData
 
 
@@ -38,3 +38,13 @@ def test_nearest_track_picks_the_closer_segment(con):
 def test_nearest_track_is_none_when_nothing_is_within_range(con):
     add_segment(con, 1, (52.0, 16.0), (52.0, 17.0))
     assert StaticData.nearest_track(con, 45.0, 16.5) is None
+
+
+def test_track_extent_covers_all_segments(con):
+    add_segment(con, 1, (52.0, 16.0), (52.5, 17.0))
+    add_segment(con, 2, (48.25, 11.5), (50.0, 16.0))
+    assert StaticData.track_extent(con) == BBox(11.5, 48.25, 17.0, 52.5)
+
+
+def test_track_extent_is_none_without_tracks(con):
+    assert StaticData.track_extent(con) is None

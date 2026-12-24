@@ -57,6 +57,7 @@ w pasku adresu). Instalacja i service worker wymagają HTTPS (wyjątek: `localho
 | `GET /api/v1/follow?carrier=IC&number=8312[&date=YYYY-MM-DD]` | Kurs o dokładnym numerze – do linków „Udostępnij” |
 | `GET /api/v1/stations/{stationId}` | Stacja (nazwa, współrzędne) |
 | `GET /api/v1/nearest-track?lat=…&lon=…` | Najbliższy punkt linii kolejowej z ruchem pasażerskim i odległość do niego (do 100 km) |
+| `GET /api/v1/coverage` | Prostokąt obejmujący wszystkie linie kolejowe z rozkładu, także zagraniczne – ogranicza oddalanie mapy |
 | `GET /api/v1/sources` | Stan źródeł danych |
 | `GET /api/v1/health` | Healthcheck |
 
