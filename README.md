@@ -56,6 +56,7 @@ w pasku adresu). Instalacja i service worker wymagają HTTPS (wyjątek: `localho
 | `GET /api/v1/search?q=…` | Wyszukiwanie stacji i pociągów (nazwa, numer, `KW-77426`) |
 | `GET /api/v1/follow?carrier=IC&number=8312[&date=YYYY-MM-DD]` | Kurs o dokładnym numerze – do linków „Udostępnij” |
 | `GET /api/v1/stations/{stationId}` | Stacja (nazwa, współrzędne) |
+| `GET /api/v1/nearest-track?lat=…&lon=…` | Najbliższy punkt linii kolejowej z ruchem pasażerskim i odległość do niego (do 100 km) |
 | `GET /api/v1/sources` | Stan źródeł danych |
 | `GET /api/v1/health` | Healthcheck |
 
@@ -68,6 +69,14 @@ Każdy pociąg ma w `properties.position`:
 
 `status` przyjmuje wartości `moving`, `at_stop` i `held`. `held` oznacza, że PLK od ponad
 10 minut nie potwierdziło przejazdu przez następną stację, więc pociąg jest pokazywany na niej.
+
+## Położenie użytkownika
+
+Po uruchomieniu mapa centruje się na położeniu użytkownika, w przybliżeniu obejmującym najbliższą linię kolejową
+(co najmniej 1,5 km wokół). Położenie jest stale zaznaczone różową kropką z okręgiem dokładności.
+Widok zapisany w adresie URL jest używany tylko do czasu ustalenia położenia albo gdy nie jest ono dostępne.
+Linki do pociągu lub stacji otwierają wskazany obiekt. Dotknięcie mapy przed ustaleniem położenia wyłącza
+automatyczne kadrowanie, a przycisk ◎ włącza je ponownie.
 
 ## Jak to działa
 

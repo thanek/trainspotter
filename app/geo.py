@@ -6,6 +6,7 @@ from bisect import bisect_right
 from dataclasses import dataclass
 
 EARTH_RADIUS_KM = 6371.0088
+KM_PER_DEGREE_LAT = math.radians(1) * EARTH_RADIUS_KM
 
 
 def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -29,6 +30,16 @@ def lerp(a: float, b: float, t: float) -> float:
     return a + (b - a) * t
 
 
+def nearest_point_on_segment(lat: float, lon: float, a: tuple[float, float],
+                             b: tuple[float, float]) -> tuple[float, float]:
+    lon_scale = math.cos(math.radians(lat))
+    ax, ay = (a[1] - lon) * lon_scale, a[0] - lat
+    dx, dy = (b[1] - a[1]) * lon_scale, b[0] - a[0]
+    length_sq = dx * dx + dy * dy
+    t = 0.0 if length_sq == 0 else max(0.0, min(1.0, -(ax * dx + ay * dy) / length_sq))
+    return lerp(a[0], b[0], t), lerp(a[1], b[1], t)
+
+
 @dataclass(frozen=True, slots=True)
 class BBox:
     min_lon: float
@@ -45,6 +56,12 @@ class BBox:
         if not (-180 <= box.min_lon < box.max_lon <= 180 and -90 <= box.min_lat < box.max_lat <= 90):
             raise ValueError("niepoprawne współrzędne bbox")
         return box
+
+    @classmethod
+    def around(cls, lat: float, lon: float, radius_km: float) -> "BBox":
+        d_lat = radius_km / KM_PER_DEGREE_LAT
+        d_lon = d_lat / max(0.01, math.cos(math.radians(lat)))
+        return cls(lon - d_lon, lat - d_lat, lon + d_lon, lat + d_lat)
 
     def contains(self, lat: float, lon: float) -> bool:
         return self.min_lat <= lat <= self.max_lat and self.min_lon <= lon <= self.max_lon

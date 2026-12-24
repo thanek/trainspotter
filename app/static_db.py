@@ -19,7 +19,7 @@ from typing import Iterable, Iterator, NamedTuple
 import httpx
 
 from .config import settings
-from .geo import BBox, Polyline, haversine_km
+from .geo import BBox, Polyline, haversine_km, nearest_point_on_segment
 
 log = logging.getLogger(__name__)
 
@@ -38,9 +38,11 @@ CREATE TABLE stop_times(
   PRIMARY KEY(trip_idx, seq)) WITHOUT ROWID;
 CREATE TABLE shapes(shape_id TEXT PRIMARY KEY, data BLOB);
 CREATE VIRTUAL TABLE trip_rtree USING rtree(trip_idx, min_lon, max_lon, min_lat, max_lat);
+CREATE VIRTUAL TABLE track_rtree USING rtree(
+  segment_id, min_lon, max_lon, min_lat, max_lat, +lat_a REAL, +lon_a REAL, +lat_b REAL, +lon_b REAL);
 """
 
-SCHEMA_VERSION = "3"
+SCHEMA_VERSION = "4"
 
 STATIONS_FROM_RAIL_STOP_TIMES = """
 INSERT INTO stations
@@ -68,10 +70,18 @@ BUS_ROUTE_TYPE = 3
 SHAPE_OVERHANG_PAD_DEG = 0.02
 SQL_IN_CHUNK = 500
 SHAPE_CACHE_LIMIT = 2000
+TRACK_COORD_DECIMALS = 5
+TRACK_SEARCH_RADII_KM = (3, 12, 50, 100)
 
 
 class NotReady(Exception):
     pass
+
+
+class NearestTrack(NamedTuple):
+    distance_km: float
+    lat: float
+    lon: float
 
 
 class StaticStop(NamedTuple):
@@ -247,6 +257,29 @@ def _import_shapes(con: sqlite3.Connection, zf: zipfile.ZipFile) -> None:
     con.executemany("INSERT INTO shapes VALUES(?,?)", rows())
 
 
+def _import_track_segments(con: sqlite3.Connection) -> None:
+    segments: set[tuple[tuple[float, float], tuple[float, float]]] = set()
+    rail_shapes = con.execute(
+        """
+        SELECT data FROM shapes WHERE shape_id IN (
+          SELECT t.shape_id FROM trips t JOIN routes r ON r.route_id = t.route_id WHERE r.route_type != ?)
+        """,
+        (BUS_ROUTE_TYPE,),
+    )
+    for (blob,) in rail_shapes:
+        line = Polyline.from_blob(blob)
+        points = [(round(lat, TRACK_COORD_DECIMALS), round(lon, TRACK_COORD_DECIMALS))
+                  for lat, lon in zip(line.lats, line.lons)]
+        segments.update((min(a, b), max(a, b)) for a, b in zip(points, points[1:]) if a != b)
+    con.executemany(
+        "INSERT INTO track_rtree VALUES(?,?,?,?,?,?,?,?,?)",
+        (
+            (i, min(a[1], b[1]), max(a[1], b[1]), min(a[0], b[0]), max(a[0], b[0]), *a, *b)
+            for i, (a, b) in enumerate(segments)
+        ),
+    )
+
+
 def build_database(zip_path: Path, db_path: Path) -> None:
     started = time.monotonic()
     building = db_path.with_suffix(".building")
@@ -260,6 +293,7 @@ def build_database(zip_path: Path, db_path: Path) -> None:
             _import_stop_times(con, zf, trip_idx, coords)
             con.execute("CREATE INDEX stop_times_by_stop ON stop_times(stop_id, dep_s)")
             _import_shapes(con, zf)
+            _import_track_segments(con)
             con.execute(STATIONS_FROM_RAIL_STOP_TIMES, (BUS_ROUTE_TYPE,))
             feed_version = next((r.get("feed_version") for r in _rows(zf, "feed_info.txt")), None)
         con.executemany(
@@ -433,6 +467,23 @@ class StaticData:
     @staticmethod
     def station(con: sqlite3.Connection, station_id: str) -> sqlite3.Row | None:
         return con.execute("SELECT * FROM stations WHERE station_id = ?", (station_id,)).fetchone()
+
+    @staticmethod
+    def nearest_track(con: sqlite3.Connection, lat: float, lon: float) -> NearestTrack | None:
+        for radius_km in TRACK_SEARCH_RADII_KM:
+            box = BBox.around(lat, lon, radius_km)
+            segments = con.execute(
+                """
+                SELECT lat_a, lon_a, lat_b, lon_b FROM track_rtree
+                WHERE min_lon <= ? AND max_lon >= ? AND min_lat <= ? AND max_lat >= ?
+                """,
+                (box.max_lon, box.min_lon, box.max_lat, box.min_lat),
+            )
+            points = (nearest_point_on_segment(lat, lon, (s[0], s[1]), (s[2], s[3])) for s in segments)
+            nearest = min((NearestTrack(haversine_km(lat, lon, *p), *p) for p in points), default=None)
+            if nearest and nearest.distance_km <= radius_km:
+                return nearest
+        return None
 
     @staticmethod
     def runs_on(con: sqlite3.Connection, service_id: str, service_date: str) -> bool:

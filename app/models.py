@@ -91,6 +91,11 @@ class StationInfo(BaseModel):
     tripCount: int = Field(description="Liczba kursów kolejowych w rozkładzie – miara wielkości stacji")
 
 
+class NearestTrack(BaseModel):
+    distanceKm: float
+    coordinates: tuple[float, float] = Field(description="Najbliższy punkt toru: lon, lat")
+
+
 class StationResult(StationInfo):
     exactMatch: bool = Field(description="Nazwa stacji jest dokładnie frazą wyszukiwania")
 

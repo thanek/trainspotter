@@ -14,7 +14,7 @@ from . import service
 from .config import settings
 from .geo import BBox
 from .gps import SOURCES
-from .models import SearchResponse, SearchResult, SourceInfo, StationInfo, TrainCollection
+from .models import NearestTrack, SearchResponse, SearchResult, SourceInfo, StationInfo, TrainCollection
 from .static_db import NotReady
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -99,6 +99,14 @@ async def station_departures(station_id: str, limit: int = Query(8, ge=1, le=30)
     if board is None:
         raise HTTPException(404, "Nie znaleziono stacji")
     return board
+
+
+@app.get("/api/v1/nearest-track", response_model=NearestTrack)
+async def nearest_track(lat: float = Query(..., ge=-90, le=90), lon: float = Query(..., ge=-180, le=180)):
+    track = await service.nearest_track(lat, lon)
+    if track is None:
+        raise HTTPException(404, "Brak linii kolejowej w promieniu 100 km")
+    return track
 
 
 @app.get("/api/v1/sources", response_model=list[SourceInfo])

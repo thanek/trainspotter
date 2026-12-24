@@ -10,6 +10,7 @@
   --schedule: #9ca3af;
   --late: #dc2626;
   --route: #06b6d4;
+  --user: #db2777;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -68,6 +69,7 @@ html, body {
 .dot.confirmed { background: var(--confirmed); }
 .dot.forecast { background: var(--forecast); }
 .dot.schedule { background: var(--schedule); }
+.dot.user { background: var(--user); }
 .dot.ring { background: transparent; border-color: var(--late); }
 
 .leaflet-container { background: var(--bg); font: inherit; }
@@ -115,6 +117,13 @@ html, body {
 @media (max-width: 480px) {
   .panel { width: auto; right: calc(60px + env(safe-area-inset-right)); }
   .legend { grid-template-columns: 1fr 1fr; }
+}
+
+.user-location {
+  background: var(--user);
+  border: 3px solid #ffffff;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--user), 0 1px 6px rgba(0, 0, 0, 0.5);
 }
 
 .train-icon { background: none; border: none; }

@@ -1,6 +1,10 @@
 const POZNAN = { lon: 16.9252, lat: 52.4064 };
 const DEFAULT_RADIUS_KM = 15;
-const GEOLOCATION_TIMEOUT_MS = 5000;
+const MIN_USER_VIEW_RADIUS_KM = 1.5;
+const TRACK_VIEW_MARGIN = 1.3;
+const NEAREST_TRACK_TIMEOUT_MS = 4000;
+const FIX_FRESH_MS = 30000;
+const PRECISE_ENOUGH_M = 100;
 const REFRESH_INTERVAL_MS = 20000;
 const MOVE_DEBOUNCE_MS = 300;
 const LATE_THRESHOLD_MIN = 5;
@@ -15,17 +19,6 @@ function boundsAround({ lon, lat }, radiusKm) {
   const dLat = radiusKm / KM_PER_DEGREE_LAT;
   const dLon = radiusKm / (KM_PER_DEGREE_LAT * Math.cos((lat * Math.PI) / 180));
   return L.latLngBounds([lat - dLat, lon - dLon], [lat + dLat, lon + dLon]);
-}
-
-function userLocation() {
-  return new Promise((resolve) => {
-    if (!("geolocation" in navigator)) return resolve(null);
-    navigator.geolocation.getCurrentPosition(
-      (pos) => resolve({ lon: pos.coords.longitude, lat: pos.coords.latitude }),
-      () => resolve(null),
-      { timeout: GEOLOCATION_TIMEOUT_MS, maximumAge: 300000, enableHighAccuracy: false },
-    );
-  });
 }
 
 const map = L.map("map", { preferCanvas: true, zoomSnap: 0.5, zoomControl: false });
@@ -45,18 +38,103 @@ L.tileLayer("https://{s}.tiles.openrailwaymap.org/standard/{z}/{x}/{y}.png", {
   attribution: '<a href="https://www.openrailwaymap.org/">OpenRailwayMap</a> (CC-BY-SA)',
 }).addTo(map);
 
+const userLocationLayer = L.layerGroup().addTo(map);
+let locationWatchId = null;
+let lastFix = null;
+let framingUser = false;
+let framedAccuracyM = Infinity;
+
+function drawUserLocation({ lat, lon, accuracyM }) {
+  userLocationLayer.clearLayers();
+  L.circle([lat, lon], {
+    radius: accuracyM, color: color("--user"), weight: 1, fillOpacity: 0.1, interactive: false,
+  }).addTo(userLocationLayer);
+  L.marker([lat, lon], {
+    icon: L.divIcon({ className: "user-location", iconSize: [18, 18] }),
+    interactive: false, keyboard: false, zIndexOffset: 10000,
+  }).addTo(userLocationLayer);
+}
+
+async function radiusReachingNearestTrack({ lat, lon }) {
+  try {
+    const res = await fetch(`/api/v1/nearest-track?${new URLSearchParams({ lat, lon })}`,
+      { signal: AbortSignal.timeout(NEAREST_TRACK_TIMEOUT_MS) });
+    if (!res.ok) return DEFAULT_RADIUS_KM;
+    const { distanceKm } = await res.json();
+    return Math.max(MIN_USER_VIEW_RADIUS_KM, distanceKm * TRACK_VIEW_MARGIN);
+  } catch {
+    return DEFAULT_RADIUS_KM;
+  }
+}
+
+async function frameUser(fix) {
+  const isStale = Date.now() - fix.timestamp > FIX_FRESH_MS;
+  framedAccuracyM = isStale ? Infinity : fix.accuracyM;
+  const radiusKm = await radiusReachingNearestTrack(fix);
+  if (framingUser) map.fitBounds(boundsAround(fix, radiusKm), { animate: false });
+}
+
+function isMuchBetterThanFramed(fix) {
+  return framedAccuracyM > PRECISE_ENOUGH_M && fix.accuracyM < framedAccuracyM / 2;
+}
+
+function handlePosition({ coords, timestamp }) {
+  lastFix = { lat: coords.latitude, lon: coords.longitude, accuracyM: coords.accuracy, timestamp };
+  drawUserLocation(lastFix);
+  if (framingUser && isMuchBetterThanFramed(lastFix)) frameUser(lastFix);
+}
+
+function handlePositionError(error) {
+  if (framingUser && !lastFix) statusEl.textContent = "Brak zgody na lokalizację albo jest niedostępna.";
+  if (error.code !== error.PERMISSION_DENIED) return;
+  navigator.geolocation.clearWatch(locationWatchId);
+  locationWatchId = null;
+  lastFix = null;
+  userLocationLayer.clearLayers();
+}
+
+function watchUserLocation() {
+  if (!("geolocation" in navigator)) {
+    statusEl.textContent = "Ta przeglądarka nie udostępnia lokalizacji.";
+    return;
+  }
+  if (locationWatchId !== null) return;
+  locationWatchId = navigator.geolocation.watchPosition(handlePosition, handlePositionError,
+    { enableHighAccuracy: true });
+  navigator.geolocation.getCurrentPosition(
+    (position) => { if (!lastFix) handlePosition(position); },
+    () => {},
+    { enableHighAccuracy: false, maximumAge: FIX_FRESH_MS },
+  );
+}
+
+function startFramingUser() {
+  framingUser = true;
+  framedAccuracyM = Infinity;
+  if (lastFix) frameUser(lastFix);
+  watchUserLocation();
+}
+
+function stopFramingUser() {
+  framingUser = false;
+}
+
+for (const gesture of ["pointerdown", "wheel", "keydown"]) {
+  map.getContainer().addEventListener(gesture, stopFramingUser, { capture: true, passive: true });
+}
+
 const LocateControl = L.Control.extend({
   options: { position: "topright" },
   onAdd() {
     const button = L.DomUtil.create("button", "map-button");
     button.type = "button";
-    button.title = "Pokaż moje okolice";
+    button.title = "Pokaż mnie i najbliższą linię kolejową";
+    button.setAttribute("aria-label", button.title);
     button.textContent = "◎";
     L.DomEvent.disableClickPropagation(button);
-    button.addEventListener("click", async () => {
-      const here = await userLocation();
-      if (here) map.fitBounds(boundsAround(here, DEFAULT_RADIUS_KM));
-      else statusEl.textContent = "Brak zgody na lokalizację albo jest niedostępna.";
+    button.addEventListener("click", () => {
+      stopFollowing();
+      startFramingUser();
     });
     return button;
   },
@@ -750,6 +828,7 @@ async function openRouteStopStation(stop) {
 }
 
 function focusEntry(entry) {
+  stopFramingUser();
   if (entry.station) focusStation(entry.station);
   else focusResult(entry.train);
   if (isNarrowScreen()) setPanelCollapsed(true);
@@ -902,21 +981,10 @@ async function focusSharedTrain(trainId) {
   else urlState.write({ train: null });
 }
 
-async function showInitialView(sharedView) {
-  if (sharedView) {
-    map.setView([sharedView.lat, sharedView.lon], sharedView.zoom, { animate: false });
-    return;
-  }
-  statusEl.textContent = "Ustalam położenie…";
-  const here = await userLocation();
-  if (here) map.fitBounds(boundsAround(here, DEFAULT_RADIUS_KM), { animate: false });
-}
-
-async function start() {
+function start() {
   const shared = urlState.read();
   searchInput.value = shared.query;
-  const linkFocusesSomething = Boolean(shared.follow || shared.trainId || shared.stationId);
-  if (shared.view || !linkFocusesSomething) await showInitialView(shared.view);
+  if (shared.view) map.setView([shared.view.lat, shared.view.lon], shared.view.zoom, { animate: false });
   urlState.write(viewParams());
   map.on("moveend", () => urlState.write(viewParams()));
   map.on("moveend", debounce(refresh, MOVE_DEBOUNCE_MS));
@@ -925,6 +993,9 @@ async function start() {
   else if (shared.trainId) focusSharedTrain(shared.trainId);
   else if (shared.stationId) focusSharedStation(shared.stationId);
   else if (shared.query) runSearch({ focusIfUnambiguous: !shared.view });
+  const linkFocusesSomething = Boolean(shared.follow || shared.trainId || shared.stationId);
+  if (linkFocusesSomething) watchUserLocation();
+  else startFramingUser();
 }
 
 function registerServiceWorker() {

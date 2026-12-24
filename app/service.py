@@ -448,6 +448,21 @@ def _station(station_id: str) -> dict | None:
         return _station_info(station) if station else None
 
 
+def _nearest_track(lat: float, lon: float) -> dict | None:
+    if not static.schema_is_current():
+        raise NotReady()
+    with static.connect() as con:
+        track = static.nearest_track(con, lat, lon)
+    if track is None:
+        return None
+    return {"distanceKm": round(track.distance_km, 3), "coordinates": [round(track.lon, 6), round(track.lat, 6)]}
+
+
+async def nearest_track(lat: float, lon: float) -> dict | None:
+    _require_static()
+    return await asyncio.to_thread(_nearest_track, lat, lon)
+
+
 STATION_BOARD_LIMIT = 8
 STATION_BOARD_LOOKAHEAD_S = 4 * 3600
 
