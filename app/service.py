@@ -13,6 +13,7 @@ from .config import settings
 from .estimator import Estimate, StopPoint, build_detour_timeline, build_timeline, estimate, stop_progress
 from .geo import BBox, Polyline
 from .gps import SOURCES, GpsFix, GpsSource
+from .gps.matching import Candidate, match_fixes
 from .realtime import LiveSnapshot, LiveTrip, PlkLiveFeed
 from .search import SearchQuery, expand_slash_numbers
 from .static_db import NotReady, StaticData
@@ -91,6 +92,24 @@ def _estimated_properties(trip: sqlite3.Row, service_date: str, tl: list[StopPoi
     }
 
 
+def _apply_fix(feature: dict, fix: GpsFix) -> None:
+    feature["geometry"]["coordinates"] = [round(fix.lon, 6), round(fix.lat, 6)]
+    p = feature["properties"]
+    p["position"] = {"accuracy": "gps", "source": fix.source, "observedAt": iso(fix.observed_at), "estimate": None}
+    p["status"] = fix.status
+    p["speedKmh"] = fix.speed_kmh
+    if fix.bearing is not None:
+        p["bearing"] = round(fix.bearing)
+
+
+def _train_feature(trip: sqlite3.Row, service_date: str, tl: list[StopPoint], est: Estimate,
+                   fix: GpsFix | None) -> dict:
+    feature = _point_feature(est.lat, est.lon, _estimated_properties(trip, service_date, tl, est))
+    if fix is not None:
+        _apply_fix(feature, fix)
+    return feature
+
+
 @dataclass(slots=True)
 class _Run:
     trip: sqlite3.Row
@@ -133,8 +152,8 @@ def _runs_in(con: sqlite3.Connection, bbox: BBox, now: float, snapshot: LiveSnap
     return list(runs.values())
 
 
-def compute_estimates(bbox: BBox, now: float, snapshot: LiveSnapshot | None, overview: bool,
-                      include_bus: bool) -> list[dict]:
+def locate_trains(bbox: BBox, now: float, snapshot: LiveSnapshot | None, gps: dict[str, GpsFix], overview: bool,
+                  include_bus: bool) -> list[dict]:
     nearby = bbox.padded(NEARBY_PREFILTER_PAD_DEG)
     features = []
     with static.connect() as con:
@@ -144,94 +163,67 @@ def compute_estimates(bbox: BBox, now: float, snapshot: LiveSnapshot | None, ove
             tl = _timeline(con, run, stops_by_trip)
             has_live = run.live is not None
             rough = estimate(tl, now, has_live)
-            if rough is None or not nearby.contains(rough.lat, rough.lon):
+            if rough is None:
+                continue
+            fix = gps.get(run.train_id)
+            if fix is None and not nearby.contains(rough.lat, rough.lon):
                 continue
             shape = None if overview else _shape_for(con, run)
             est = estimate(tl, now, has_live, shape) if shape else rough
-            if bbox.contains(est.lat, est.lon):
-                features.append(_point_feature(est.lat, est.lon, _estimated_properties(run.trip, run.service_date,
-                                                                                       tl, est)))
+            shown = fix or est
+            if bbox.contains(shown.lat, shown.lon):
+                features.append(_train_feature(run.trip, run.service_date, tl, est, fix))
     return features
 
 
-async def _fetch_from(src: GpsSource, bbox: BBox) -> list[GpsFix]:
+async def _fetch_from(src: GpsSource) -> list[GpsFix]:
     try:
-        fixes = await asyncio.wait_for(src.fetch(bbox), settings.gps_timeout_s)
-        _gps_status[src.source_id] = {"status": "ok", "updatedAt": time.time(), "detail": None}
+        fixes = await asyncio.wait_for(src.fetch(), settings.gps_timeout_s)
+        _gps_status[src.source_id] = {
+            "status": "ok", "updatedAt": max((f.observed_at for f in fixes), default=None), "detail": None,
+        }
         return fixes
     except Exception as e:  # noqa: BLE001 – fall back to estimate
         log.warning("Źródło GPS %s: %s", src.source_id, e)
         previous = _gps_status.get(src.source_id, {})
         _gps_status[src.source_id] = {"status": "error", "updatedAt": previous.get("updatedAt"),
-                                      "detail": f"{type(e).__name__}: {e}"}
+                                      "detail": type(e).__name__}
         return []
 
 
-async def fetch_gps(bbox: BBox) -> list[GpsFix]:
-    covering = [s for s in SOURCES if s.coverage.intersects(bbox)]
-    results = await asyncio.gather(*(_fetch_from(s, bbox) for s in covering))
-    return [fix for fixes in results for fix in fixes]
+async def _fresh_fixes(now: float, bbox: BBox | None) -> list[GpsFix]:
+    if abs(time.time() - now) > settings.gps_fix_max_age_s:
+        return []
+    covering = [s for s in SOURCES if bbox is None or s.coverage.intersects(bbox)]
+    results = await asyncio.gather(*(_fetch_from(s) for s in covering))
+    return [fix for fixes in results for fix in fixes if now - fix.observed_at <= settings.gps_fix_max_age_s]
 
 
-class _FeatureIndex:
-    def __init__(self, features: list[dict]):
-        self.by_trip: dict[tuple, dict] = {}
-        self.by_number: dict[tuple, dict] = {}
-        self.by_bare_number: dict[str, list[dict]] = {}
-        for f in features:
-            p = f["properties"]
-            service_date = (p.get("serviceDate") or "").replace("-", "")
-            self.by_trip[(p.get("tripId"), service_date)] = f
-            if p.get("number"):
-                self.by_number[(p.get("carrierId"), p["number"], service_date)] = f
-                self.by_bare_number.setdefault(p["number"], []).append(f)
-
-    def find(self, fix: GpsFix) -> dict | None:
-        if fix.trip_id and fix.service_date and (hit := self.by_trip.get((fix.trip_id, fix.service_date))):
-            return hit
-        if fix.number and fix.service_date and (hit := self.by_number.get((fix.agency_id, fix.number,
-                                                                            fix.service_date))):
-            return hit
-        same_number = self.by_bare_number.get(fix.number or "", [])
-        return same_number[0] if len(same_number) == 1 else None
+def _train_numbers(run: _Run) -> frozenset[str]:
+    announced = [run.trip["number"], *(run.live.numbers if run.live else [])]
+    return frozenset(n for number in announced for n in expand_slash_numbers(number))
 
 
-def _gps_position(fix: GpsFix) -> dict:
-    return {"accuracy": "gps", "source": fix.source, "observedAt": iso(fix.observed_at), "estimate": None}
+def _match_gps(fixes: list[GpsFix], now: float, snapshot: LiveSnapshot | None) -> dict[str, GpsFix]:
+    agencies = {fix.agency_id for fix in fixes}
+    candidates = []
+    with static.connect() as con:
+        runs = [r for r in _matching_runs(con, _today_and_yesterday(now), snapshot,
+                                          lambda trip: trip["agency_id"] in agencies)
+                if not (r.live and r.live.cancelled)]
+        stops_by_trip = static.stop_times_for(con, {r.trip["trip_idx"] for r in runs})
+        for run in runs:
+            tl = _timeline(con, run, stops_by_trip)
+            est = estimate(tl, now, run.live is not None)
+            if est is not None:
+                candidates.append(Candidate(run.train_id, run.trip["agency_id"], _train_numbers(run),
+                                            tl[0].name, tl[-1].name, est.lat, est.lon, _shape_for(con, run)))
+    return match_fixes(candidates, fixes)
 
 
-def _apply_fix(feature: dict, fix: GpsFix) -> None:
-    feature["geometry"]["coordinates"] = [round(fix.lon, 6), round(fix.lat, 6)]
-    p = feature["properties"]
-    p["position"] = _gps_position(fix)
-    p["speedKmh"] = fix.speed_kmh
-    if fix.bearing is not None:
-        p["bearing"] = round(fix.bearing)
-
-
-def _unmatched_gps_feature(fix: GpsFix) -> dict:
-    return _point_feature(fix.lat, fix.lon, {
-        "trainId": f"gps:{fix.source}:{fix.label or fix.number or f'{fix.lat:.5f},{fix.lon:.5f}'}",
-        "number": fix.number,
-        "carrierId": fix.agency_id,
-        "bearing": round(fix.bearing) if fix.bearing is not None else None,
-        "speedKmh": fix.speed_kmh,
-        "status": "unknown",
-        "position": _gps_position(fix),
-    })
-
-
-def merge_gps(features: list[dict], fixes: list[GpsFix], now: float, bbox: BBox) -> list[dict]:
-    index = _FeatureIndex(features)
-    unmatched = []
-    for fix in fixes:
-        if now - fix.observed_at > settings.gps_fix_max_age_s:
-            continue
-        if (target := index.find(fix)) is not None:
-            _apply_fix(target, fix)
-        elif bbox.contains(fix.lat, fix.lon):
-            unmatched.append(_unmatched_gps_feature(fix))
-    return features + unmatched
+async def gps_by_train(now: float, snapshot: LiveSnapshot | None, bbox: BBox | None = None) -> dict[str, GpsFix]:
+    fixes = await _fresh_fixes(now, bbox)
+    return await asyncio.to_thread(_match_gps, fixes, now, snapshot) if fixes else {}
 
 
 def _schedule_status() -> dict:
@@ -281,11 +273,9 @@ async def trains_in_bbox(bbox: BBox, now: float | None = None, include_bus: bool
     now = now or time.time()
     overview = bbox.diag_km > settings.overview_mode_min_diag_km
 
-    gps_task = None if overview else asyncio.create_task(fetch_gps(bbox))
     snapshot = await _usable_snapshot(now)
-    features = await asyncio.to_thread(compute_estimates, bbox, now, snapshot, overview, include_bus)
-    if gps_task is not None:
-        features = merge_gps(features, await gps_task, now, bbox)
+    gps = {} if overview else await gps_by_train(now, snapshot, bbox)
+    features = await asyncio.to_thread(locate_trains, bbox, now, snapshot, gps, overview, include_bus)
 
     return {
         "type": "FeatureCollection",
@@ -324,7 +314,7 @@ def _stop_view(s: StopPoint, progress: str, has_live: bool, station_id: str | No
     }
 
 
-def _detail(train_id: str, now: float, snapshot: LiveSnapshot | None) -> dict | None:
+def _detail(train_id: str, now: float, snapshot: LiveSnapshot | None, gps: dict[str, GpsFix]) -> dict | None:
     service_date, d, trip_id = parse_train_id(train_id)
     with static.connect() as con:
         trip = static.trip(con, trip_id)
@@ -344,9 +334,8 @@ def _detail(train_id: str, now: float, snapshot: LiveSnapshot | None) -> dict | 
             "trainId": train_id,
             "cancelled": cancelled,
             "detour": run.on_detour,
-            "current": _point_feature(est.lat, est.lon, _estimated_properties(trip, service_date, tl, est))
-            if est else None,
-            "summary": _search_result(run, tl, est, state) if len(tl) >= 2 else None,
+            "current": _train_feature(trip, service_date, tl, est, gps.get(train_id)) if est else None,
+            "summary": _search_result(run, tl, est, state, gps.get(train_id)) if len(tl) >= 2 else None,
             "stops": [_stop_view(s, p, live_trip is not None, station_ids.get(s.stop_id))
                       for s, p in zip(tl, progress)],
             "route": {"type": "LineString", "coordinates": route},
@@ -360,7 +349,8 @@ async def train_detail(train_id: str, now: float | None = None) -> dict | None:
         parse_train_id(train_id)
     except ValueError:
         return None
-    return await asyncio.to_thread(_detail, train_id, now, await _usable_snapshot(now))
+    snapshot = await _usable_snapshot(now)
+    return await asyncio.to_thread(_detail, train_id, now, snapshot, await gps_by_train(now, snapshot))
 
 
 SEARCH_RESULT_LIMIT = 30
@@ -389,7 +379,8 @@ def _run_state(tl: list[StopPoint], est: Estimate | None, now: float, cancelled:
     return "not_started" if now < tl[0].dep else "finished"
 
 
-def _search_result(run: _Run, tl: list[StopPoint], est: Estimate | None, state: str) -> dict:
+def _search_result(run: _Run, tl: list[StopPoint], est: Estimate | None, state: str,
+                   fix: GpsFix | None) -> dict:
     trip = run.trip
     return {
         "trainId": run.train_id,
@@ -404,12 +395,12 @@ def _search_result(run: _Run, tl: list[StopPoint], est: Estimate | None, state: 
         "departure": iso(tl[0].dep),
         "arrival": iso(tl[-1].arr),
         "state": state,
-        "train": _point_feature(est.lat, est.lon, _estimated_properties(trip, run.service_date, tl, est))
-        if est else None,
+        "train": _train_feature(trip, run.service_date, tl, est, fix) if est else None,
     }
 
 
-def _evaluate(con: sqlite3.Connection, runs: list[_Run], now: float) -> list[tuple[_Run, dict]]:
+def _evaluate(con: sqlite3.Connection, runs: list[_Run], now: float,
+              gps: dict[str, GpsFix]) -> list[tuple[_Run, dict]]:
     stops_by_trip = static.stop_times_for(con, {r.trip["trip_idx"] for r in runs})
     evaluated = []
     for run in runs:
@@ -418,7 +409,8 @@ def _evaluate(con: sqlite3.Connection, runs: list[_Run], now: float) -> list[tup
             continue
         cancelled = bool(run.live and run.live.cancelled)
         est = None if cancelled else estimate(tl, now, run.live is not None, _shape_for(con, run))
-        evaluated.append((run, _search_result(run, tl, est, _run_state(tl, est, now, cancelled))))
+        state = _run_state(tl, est, now, cancelled)
+        evaluated.append((run, _search_result(run, tl, est, state, gps.get(run.train_id))))
     return evaluated
 
 
@@ -582,30 +574,31 @@ def _search_stations(con: sqlite3.Connection, query: SearchQuery) -> list[dict]:
 
 
 def _search_trains(con: sqlite3.Connection, query: SearchQuery, now: float,
-                   snapshot: LiveSnapshot | None) -> list[dict]:
+                   snapshot: LiveSnapshot | None, gps: dict[str, GpsFix]) -> list[dict]:
     today = datetime.fromtimestamp(now, TZ).strftime("%Y%m%d")
 
     def matches(trip: sqlite3.Row) -> bool:
         return query.matches_train(trip["name"], trip["number"], trip["category"], trip["agency_id"])
 
     runs = _matching_runs(con, _today_and_yesterday(now), snapshot, matches)
-    results = [r for run, r in _evaluate(con, runs, now) if r["state"] == "running" or run.service_date == today]
+    results = [r for run, r in _evaluate(con, runs, now, gps) if r["state"] == "running" or run.service_date == today]
     return sorted(results, key=_by_relevance)[:SEARCH_RESULT_LIMIT]
 
 
-def _search(query: SearchQuery, now: float, snapshot: LiveSnapshot | None) -> dict:
+def _search(query: SearchQuery, now: float, snapshot: LiveSnapshot | None, gps: dict[str, GpsFix]) -> dict:
     with static.connect() as con:
-        return {"stations": _search_stations(con, query), "results": _search_trains(con, query, now, snapshot)}
+        return {"stations": _search_stations(con, query), "results": _search_trains(con, query, now, snapshot, gps)}
 
 
 def _follow(carrier_id: str, number: str, service_day: date | None, now: float,
-            snapshot: LiveSnapshot | None) -> dict | None:
+            snapshot: LiveSnapshot | None, gps: dict[str, GpsFix]) -> dict | None:
     def is_followed_train(trip: sqlite3.Row) -> bool:
         return trip["agency_id"] == carrier_id and number in expand_slash_numbers(trip["number"])
 
     dates = [service_day] if service_day else _today_and_yesterday(now)
     with static.connect() as con:
-        results = [r for _, r in _evaluate(con, _matching_runs(con, dates, snapshot, is_followed_train), now)]
+        runs = _matching_runs(con, dates, snapshot, is_followed_train)
+        results = [r for _, r in _evaluate(con, runs, now, gps)]
     return min(results, key=_by_relevance, default=None)
 
 
@@ -613,7 +606,9 @@ async def follow_train(carrier_id: str, number: str, service_day: date | None = 
                        now: float | None = None) -> dict | None:
     _require_static()
     now = now or time.time()
-    return await asyncio.to_thread(_follow, carrier_id, number, service_day, now, await _usable_snapshot(now))
+    snapshot = await _usable_snapshot(now)
+    return await asyncio.to_thread(_follow, carrier_id, number, service_day, now, snapshot,
+                                   await gps_by_train(now, snapshot))
 
 
 async def search(raw_query: str, now: float | None = None) -> dict:
@@ -622,4 +617,5 @@ async def search(raw_query: str, now: float | None = None) -> dict:
     query = SearchQuery.parse(raw_query)
     if not query.tokens:
         return {"stations": [], "results": []}
-    return await asyncio.to_thread(_search, query, now, await _usable_snapshot(now))
+    snapshot = await _usable_snapshot(now)
+    return await asyncio.to_thread(_search, query, now, snapshot, await gps_by_train(now, snapshot))

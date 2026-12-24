@@ -64,11 +64,11 @@ w pasku adresu). Instalacja i service worker wymagają HTTPS (wyjątek: `localho
 Każdy pociąg ma w `properties.position`:
 
 - `accuracy`: `gps` albo `estimated`,
-- `source`: identyfikator źródła (`gtfs-schedule`, `plk-opendata-mkuran`, źródła GPS),
+- `source`: identyfikator źródła (`gtfs-schedule`, `plk-opendata-mkuran`, `gps-kd`, `gps-lka`, `gps-kml`),
 - `observedAt`: czas pomiaru GPS albo ostatniego zdarzenia potwierdzonego przez PLK,
 - `estimate.basedOn`: `confirmed` (ostatni przejazd potwierdzony), `forecast` (prognoza PLK) albo `schedule` (sam rozkład).
 
-`status` przyjmuje wartości `moving`, `at_stop` i `held`. `held` oznacza, że PLK od ponad
+`status` przyjmuje wartości `moving`, `at_stop`, `held` i `unknown` (pozycja z GPS bez informacji o postoju). `held` oznacza, że PLK od ponad
 10 minut nie potwierdziło przejazdu przez następną stację, więc pociąg jest pokazywany na niej.
 
 ## Położenie użytkownika
@@ -88,7 +88,10 @@ Nic nie jest liczone w tle. Każde zapytanie wykonuje poniższe kroki tylko dla 
    Pobranie jest warunkowe (ETag), a równoległe zapytania czekają na jedno pobranie.
 3. Pozycja jest interpolowana po kształcie toru (`shapes.txt`) między stacjami,
    z czasami rzeczywistymi lub prognozowanymi.
-4. Źródła GPS są odpytywane tylko wtedy, gdy ich zasięg przecina bbox. Świeży odczyt GPS zastępuje estymację.
+4. Źródła GPS są odpytywane tylko wtedy, gdy ich zasięg przecina bbox. Świeży odczyt GPS (do 3 min) zastępuje estymację.
+   Feedy GPS mają własne identyfikatory kursów, więc pojazd jest przypisywany do kursu po numerze pociągu (KD, KMŁ)
+   albo po relacji i najbliższej szacowanej pozycji (ŁKA). Odczyt dalej niż 3 km od trasy kursu jest odrzucany,
+   a pojazdy bez dopasowania nie są pokazywane.
 
 Przy bbox o przekątnej powyżej 150 km działa tryb `overview`: interpolacja po linii prostej, bez źródeł GPS.
 
@@ -101,9 +104,13 @@ rusza import w tle. Do czasu jego zakończenia używana jest stara baza.
 - Dane live: `updates.json` z tego samego serwisu (CC BY 4.0 + warunki PKP PLK).
   Bywa, że feed nie aktualizuje się przez ponad godzinę. Feed starszy niż 15 min jest pomijany i system przechodzi na sam rozkład.
 - Podkład: OpenStreetMap, tory: OpenRailwayMap.
-- GPS: na razie brak publicznego, udokumentowanego źródła. Adapter dodaje się jako podklasę `GpsSource` w `app/gps/`.
+- GPS: Koleje Dolnośląskie, Łódzka Kolej Aglomeracyjna i Koleje Małopolskie (GTFS-RT, przez katalog
+  [Otwarte Dane Transportowe](https://odt.org.pl/pl/data)). Do dopasowania służą rozkłady GTFS tych przewoźników.
+  Login w domyślnym adresie rozkładu KD to publiczny dostęp testowy ze
+  [strony przewoźnika](https://kolejedolnoslaskie.pl/rozklady-gtfs/). KD zastrzega, że może go zmienić.
+  Kolejne źródło dodaje się do `SOURCES` w `app/gps/gtfs_rt.py`.
 
 ## Konfiguracja
 
 Zmienne środowiskowe `TS_*`, patrz `app/config.py`. Najważniejsze: `TS_DATA_DIR`,
-`TS_LIVE_FEED_CACHE_TTL_S`, `TS_OVERVIEW_MODE_MIN_DIAG_KM`, `TS_MAX_ASSUMED_DELAY_S`.
+`TS_LIVE_FEED_CACHE_TTL_S`, `TS_GPS_CACHE_TTL_S`, `TS_{KD,LKA,KML}_{POSITIONS,TIMETABLE}_URL`, `TS_OVERVIEW_MODE_MIN_DIAG_KM`, `TS_MAX_ASSUMED_DELAY_S`.

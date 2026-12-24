@@ -33,7 +33,36 @@ class Settings:
     live_feed_max_age_s: float = field(default_factory=lambda: _env_float("LIVE_FEED_MAX_AGE_S", 900))
 
     gps_fix_max_age_s: float = field(default_factory=lambda: _env_float("GPS_FIX_MAX_AGE_S", 180))
+    gps_cache_ttl_s: float = field(default_factory=lambda: _env_float("GPS_CACHE_TTL_S", 15))
     gps_timeout_s: float = field(default_factory=lambda: _env_float("GPS_TIMEOUT_S", 5))
+
+    kd_positions_url: str = field(
+        default_factory=lambda: _env("KD_POSITIONS_URL", "https://api.odt.org.pl/feed/rt/4/trip_update/")
+    )
+    # Public sample login, published at kolejedolnoslaskie.pl/rozklady-gtfs
+    kd_timetable_url: str = field(
+        default_factory=lambda: _env(
+            "KD_TIMETABLE_URL",
+            "https://kd_sample:Hm5mEuPC%3F1h7@kd.kiedyprzyjedzie.pl/gtfs/kd_sample/google_transit.zip",
+        )
+    )
+    lka_positions_url: str = field(
+        default_factory=lambda: _env("LKA_POSITIONS_URL", "https://api.odt.org.pl/feed/rt/3/vehicle_position/")
+    )
+    lka_timetable_url: str = field(
+        default_factory=lambda: _env(
+            "LKA_TIMETABLE_URL", "https://kolej-lka.pl/pliki/pn0e6eg45qcl4hd5/gtfs-2025-2026/zip/"
+        )
+    )
+    kml_positions_url: str = field(
+        default_factory=lambda: _env("KML_POSITIONS_URL", "https://api.odt.org.pl/feed/rt/2/trip_update/")
+    )
+    kml_timetable_url: str = field(
+        default_factory=lambda: _env(
+            "KML_TIMETABLE_URL",
+            "https://gtfs.kolejemalopolskie.com.pl/?download=L2hvbWUva21sL3JvemtsYWR5X2phemR5L2tvbGVqL2d0ZnMuemlw",
+        )
+    )
 
     overview_mode_min_diag_km: float = field(default_factory=lambda: _env_float("OVERVIEW_MODE_MIN_DIAG_KM", 150))
     max_features: int = field(default_factory=lambda: int(_env("MAX_FEATURES", "3000")))

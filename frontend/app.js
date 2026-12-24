@@ -26,6 +26,7 @@ const map = L.map("map", { preferCanvas: true, zoomSnap: 0.5, zoomControl: false
 L.control.zoom({ position: "topright" }).addTo(map);
 map.fitBounds(boundsAround(POZNAN, DEFAULT_RADIUS_KM));
 map.attributionControl.addAttribution('Dane: <a href="https://mkuran.pl/gtfs/">PKP PLK / mkuran.pl</a>');
+map.attributionControl.addAttribution('GPS: <a href="https://odt.org.pl/pl/data">KD, ŁKA, KMŁ / ODT</a>');
 
 L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
   maxZoom: 19,
@@ -201,6 +202,12 @@ const BASIS_LABEL = {
   schedule: "szacowana (wg rozkładu)",
 };
 
+const SOURCE_LABEL = {
+  "gps-kd": "Koleje Dolnośląskie / ODT",
+  "gps-lka": "Łódzka Kolej Aglomeracyjna / ODT",
+  "gps-kml": "Koleje Małopolskie / ODT",
+};
+
 const STATUS_LABEL = {
   moving: "w drodze",
   at_stop: "na stacji",
@@ -221,7 +228,7 @@ function shareButtonHtml(url) {
 }
 
 function routeButtonHtml(trainId) {
-  if (!trainId || trainId.startsWith("gps:")) return "";
+  if (!trainId) return "";
   return `<button type="button" class="route-button" data-train-id="${escapeHtml(trainId)}">Trasa</button>`;
 }
 
@@ -254,7 +261,7 @@ function popupHtml(p) {
     <p>${escapeHtml(STATUS_LABEL[p.status] ?? p.status)}</p>
     ${segment}
     <p class="muted">Pozycja: ${escapeHtml(BASIS_LABEL[basisOf(p)])}<br>
-      Źródło: ${escapeHtml(position.source)}${observed}</p>
+      Źródło: ${escapeHtml(SOURCE_LABEL[position.source] ?? position.source)}${observed}</p>
     ${trainActionsHtml(p, trainShareUrl(p))}
   </div>`;
 }
@@ -358,7 +365,6 @@ map.on("click", function clearRouteOnBareMapClick() {
 
 async function showRoute(trainId) {
   clearRoute();
-  if (trainId.startsWith("gps:")) return null;
   routeTrainId = trainId;
   const res = await fetch(`/api/v1/trains/${encodeURIComponent(trainId)}`);
   if (!res.ok || routeTrainId !== trainId) return null;

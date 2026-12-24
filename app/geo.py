@@ -116,5 +116,10 @@ class Polyline:
         lon = lerp(self.lons[i], self.lons[i + 1], t)
         return lat, lon, self._segment_bearing_near(i)
 
+    def distance_km(self, lat: float, lon: float) -> float:
+        points = list(zip(self.lats, self.lons))
+        segments = zip(points, points[1:] or points)
+        return min(haversine_km(lat, lon, *nearest_point_on_segment(lat, lon, a, b)) for a, b in segments)
+
     def coordinates(self) -> list[list[float]]:
         return [[round(lon, 6), round(lat, 6)] for lat, lon in zip(self.lats, self.lons)]
