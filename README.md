@@ -39,7 +39,11 @@ Aplikację można zainstalować na telefonie lub komputerze („Dodaj do ekranu 
 w pasku adresu). Instalacja i service worker wymagają HTTPS (wyjątek: `localhost`).
 
 - `frontend/manifest.webmanifest`: nazwa, kolory, ikony (w tym maskowalna dla Androida).
+- Wersja frontendu to skrót zawartości katalogu `frontend/`, liczony przez serwer. Zastępuje `{{version}}` w `index.html`
+  i `sw.js`, trafia do adresów `app.js?v=…` i `style.css?v=…` oraz do nagłówka `X-App-Version` każdej odpowiedzi.
+  Gdy serwer ma nowszą wersję, aplikacja w tle przeładowuje się sama, a używana pokazuje pasek „Odśwież”.
 - `frontend/sw.js`: powłoka aplikacji (HTML, JS, CSS, ikony) jest pobierana z sieci, a z keszu tylko bez połączenia.
+  Kesz zawiera zawsze komplet plików jednej wersji.
   Wersjonowany Leaflet jest keszowany na stałe. Dane `/api/` i kafelki mapy zawsze idą do sieci.
 - Ikony są generowane z `frontend/icons/icon.svg` (ImageMagick), np.
   `magick -background none -density 300 frontend/icons/icon.svg -resize 192x192 frontend/icons/icon-192.png`.

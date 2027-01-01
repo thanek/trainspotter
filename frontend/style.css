@@ -591,6 +591,17 @@ img.step-icon { padding: 0; border: none; }
 }
 
 .app-hint[hidden] { display: none; }
+.app-hint.update-notice { z-index: 1001; align-items: center; justify-content: space-between; width: min(360px, calc(100% - 32px)); padding: 10px 12px; }
+.update-notice button {
+  padding: 6px 12px;
+  font: inherit;
+  font-size: 13px;
+  color: #ffffff;
+  background: #2563eb;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+}
 .app-hint img { width: 32px; height: 32px; flex: none; }
 .app-hint-body { flex: 1; }
 .app-hint p { margin: 0; font-size: 13px; }

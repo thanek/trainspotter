@@ -8,12 +8,12 @@ import mimetypes
 from contextlib import asynccontextmanager
 from datetime import date, datetime
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
-from fastapi.staticfiles import StaticFiles
 
 from . import background, service
 from .config import settings
+from .frontend import REVALIDATE, VERSION_HEADER, FrontendVersion, VersionedFrontend
 from .geo import BBox
 from .gps import SOURCES
 from .models import Coverage, NearestTrack, SearchResponse, SearchResult, SourceInfo, StationInfo, TrainCollection
@@ -150,15 +150,16 @@ def app_manifest(base: dict, variant: str) -> dict:
 async def manifest():
     base = json.loads((settings.frontend_dir / "manifest.webmanifest").read_text(encoding="utf-8"))
     body = json.dumps(app_manifest(base, settings.app_variant), ensure_ascii=False)
-    return Response(body, media_type="application/manifest+json")
-
-
-class RevalidatedStaticFiles(StaticFiles):
-    def file_response(self, *args, **kwargs) -> Response:
-        response = super().file_response(*args, **kwargs)
-        response.headers["Cache-Control"] = "no-cache"
-        return response
+    return Response(body, media_type="application/manifest+json", headers={"Cache-Control": REVALIDATE})
 
 
 if settings.frontend_dir.is_dir():
-    app.mount("/", RevalidatedStaticFiles(directory=settings.frontend_dir, html=True), name="frontend")
+    frontend_version = FrontendVersion(settings.frontend_dir)
+
+    @app.middleware("http")
+    async def announce_frontend_version(request: Request, call_next):
+        response = await call_next(request)
+        response.headers[VERSION_HEADER] = frontend_version.current()
+        return response
+
+    app.mount("/", VersionedFrontend(settings.frontend_dir, frontend_version), name="frontend")

@@ -9,13 +9,14 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Trainspotter">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="app-version" content="{{version}}">
   <title>Trainspotter</title>
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="favicon.ico" sizes="32x32">
   <link rel="icon" href="icons/favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v={{version}}">
 </head>
 <body>
   <div id="map"></div>
@@ -89,6 +90,10 @@
       </li>
     </ol>
   </dialog>
+  <aside id="update-notice" class="app-hint update-notice" role="status" hidden>
+    <p>Jest nowa wersja aplikacji.</p>
+    <button type="button" id="update-button">Odśwież</button>
+  </aside>
   <aside id="open-in-app-hint" class="app-hint" role="status" hidden>
     <img src="icons/icon-192.png" alt="">
     <div class="app-hint-body">
@@ -98,6 +103,6 @@
     <button type="button" class="dialog-close" aria-label="Nie pokazuj więcej">×</button>
   </aside>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-  <script src="app.js"></script>
+  <script src="app.js?v={{version}}"></script>
 </body>
 </html>

@@ -1,3 +1,7 @@
+const APP_VERSION = document.querySelector('meta[name="app-version"]').content;
+const VERSION_HEADER = "X-App-Version";
+const RELOADED_FOR_KEY = "trainspotter.reloadedForVersion";
+const KEEP_VIEW_KEY = "trainspotter.keepViewAfterReload";
 const POZNAN = { lon: 16.9252, lat: 52.4064 };
 const DEFAULT_RADIUS_KM = 15;
 const MIN_USER_VIEW_RADIUS_KM = 1.5;
@@ -566,6 +570,37 @@ function render(collection) {
   }
 }
 
+const updateNotice = document.getElementById("update-notice");
+let newVersion = null;
+let versionChecked = false;
+
+function reloadForUpdate() {
+  sessionStorage.setItem(RELOADED_FOR_KEY, newVersion);
+  sessionStorage.setItem(KEEP_VIEW_KEY, "true");
+  location.reload();
+}
+
+function takeKeepViewFlag() {
+  const keepView = sessionStorage.getItem(KEEP_VIEW_KEY) !== null;
+  sessionStorage.removeItem(KEEP_VIEW_KEY);
+  return keepView;
+}
+
+function checkForUpdate(response) {
+  const served = response.headers.get(VERSION_HEADER);
+  const loadedDuringDeployment = !versionChecked;
+  versionChecked = true;
+  newVersion = served && served !== APP_VERSION ? served : null;
+  updateNotice.hidden = !newVersion;
+  const alreadyTried = sessionStorage.getItem(RELOADED_FOR_KEY) === newVersion;
+  if (newVersion && !alreadyTried && (document.hidden || loadedDuringDeployment)) reloadForUpdate();
+}
+
+document.getElementById("update-button").addEventListener("click", reloadForUpdate);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden && newVersion) reloadForUpdate();
+});
+
 let inFlight = null;
 let refreshTimer = null;
 let refreshedForPendingGps = false;
@@ -605,6 +640,7 @@ async function refresh() {
     refreshRouteStops().catch(() => null);
     refreshStationBoard().catch(() => null);
     const res = await fetch(`/api/v1/trains?bbox=${bboxParam()}`, { signal: inFlight.signal });
+    checkForUpdate(res);
     if (res.status === 503) {
       statusEl.textContent = "Importuję rozkład jazdy…";
       refreshTimer = setTimeout(refresh, 5000);
@@ -1075,8 +1111,15 @@ async function focusSharedTrain(trainId) {
   else urlState.write({ train: null });
 }
 
+async function focusSharedObject(shared, keepView) {
+  if (shared.trainId) await focusSharedTrain(shared.trainId);
+  else await focusSharedStation(shared.stationId);
+  if (keepView && shared.view) map.setView([shared.view.lat, shared.view.lon], shared.view.zoom, { animate: false });
+}
+
 function start() {
   const shared = urlState.read();
+  const keepView = takeKeepViewFlag();
   searchInput.value = shared.query;
   if (shared.view) map.setView([shared.view.lat, shared.view.lon], shared.view.zoom, { animate: false });
   urlState.write(viewParams());
@@ -1084,11 +1127,10 @@ function start() {
   map.on("moveend", debounce(refresh, MOVE_DEBOUNCE_MS));
   refresh();
   if (shared.follow) startFollowing(shared.follow);
-  else if (shared.trainId) focusSharedTrain(shared.trainId);
-  else if (shared.stationId) focusSharedStation(shared.stationId);
+  else if (shared.trainId || shared.stationId) focusSharedObject(shared, keepView);
   else if (shared.query) runSearch({ focusIfUnambiguous: !shared.view });
   const linkFocusesSomething = Boolean(shared.follow || shared.trainId || shared.stationId);
-  if (linkFocusesSomething) watchUserLocation();
+  if (linkFocusesSomething || keepView) watchUserLocation();
   else startFramingUser(AUTO_LOCATE_TIMEOUT_MS);
 }
 
