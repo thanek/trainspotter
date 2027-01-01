@@ -7,6 +7,8 @@ import logging
 import math
 import os
 import sqlite3
+import subprocess
+import sys
 import threading
 import time
 import zipfile
@@ -72,6 +74,8 @@ BUS_ROUTE_TYPE = 3
 BUS_STOP_PLATFORM = "BUS"
 SHAPE_OVERHANG_PAD_DEG = 0.02
 SQL_IN_CHUNK = 500
+IMPORT_RETRY_S = 300
+FIRST_IMPORT_RETRY_S = 30
 SHAPE_CACHE_LIMIT = 2000
 TRACK_COORD_DECIMALS = 5
 TRACK_SEARCH_RADII_KM = (3, 12, 50, 100)
@@ -401,6 +405,11 @@ def build_with_optional_feeds(archives: dict[StaticFeed, Path], db_path: Path) -
         build_database(required, db_path)
 
 
+def import_timetable(db_path: Path) -> None:
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    build_with_optional_feeds(download_feeds(STATIC_FEEDS, db_path.parent), db_path)
+
+
 def _in_chunks(items: Iterable, size: int = SQL_IN_CHUNK) -> Iterator[list]:
     items = list(items)
     for i in range(0, len(items), size):
@@ -416,6 +425,9 @@ class StaticData:
         self.db_path = db_path
         self._import_lock = threading.Lock()
         self._importing = False
+        self._import_process: subprocess.Popen[str] | None = None
+        self._next_import_at = 0.0
+        self._closed = False
         self.last_error: str | None = None
         self._shape_cache: dict[str, Polyline | None] = {}
         self._shape_cache_db_mtime: float | None = None
@@ -436,26 +448,47 @@ class StaticData:
     def schema_is_current(self) -> bool:
         return self.meta().get("schema_version") == SCHEMA_VERSION
 
+    @property
+    def usable(self) -> bool:
+        return self.ready and self.schema_is_current()
+
     def ensure_fresh(self) -> None:
         age = self.age_s()
         if age is not None and age < settings.static_max_age_s and self.schema_is_current():
             return
         with self._import_lock:
-            if self._importing:
+            if self._importing or self._closed or time.monotonic() < self._next_import_at:
                 return
             self._importing = True
-        threading.Thread(target=self._import_in_background, name="gtfs-import", daemon=True).start()
+        threading.Thread(target=self._import_in_subprocess, name="gtfs-import", daemon=True).start()
 
-    def _import_in_background(self) -> None:
+    def _import_in_subprocess(self) -> None:
         try:
-            self.db_path.parent.mkdir(parents=True, exist_ok=True)
-            build_with_optional_feeds(download_feeds(STATIC_FEEDS, self.db_path.parent), self.db_path)
-            self.last_error = None
+            with self._import_lock:
+                if self._closed:
+                    return
+                self._import_process = subprocess.Popen(
+                    [sys.executable, "-m", "app.import_timetable", str(self.db_path.resolve())],
+                    cwd=Path(__file__).resolve().parent.parent, stdout=subprocess.PIPE, text=True)
+            output, _ = self._import_process.communicate()
+            failed = self._import_process.returncode != 0
+            self.last_error = (output.strip() or "Import przerwany") if failed else None
         except Exception as e:  # noqa: BLE001 – reported via /sources; old DB stays
-            log.exception("Import rozkładu nie powiódł się")
+            log.exception("Nie udało się uruchomić importu rozkładu")
             self.last_error = f"{type(e).__name__}: {e}"
         finally:
+            if self.last_error:
+                retry_s = IMPORT_RETRY_S if self.usable else FIRST_IMPORT_RETRY_S
+                self._next_import_at = time.monotonic() + retry_s
             self._importing = False
+
+    def close(self) -> None:
+        with self._import_lock:
+            self._closed = True
+            process = self._import_process
+        if process is not None and process.poll() is None:
+            process.terminate()
+            process.wait()
 
     def _drop_shape_cache_if_db_replaced(self) -> None:
         mtime = self.db_path.stat().st_mtime

@@ -15,6 +15,8 @@ from .config import settings
 
 log = logging.getLogger(__name__)
 PLK_SOURCE_ID = "plk-opendata-mkuran"
+IN_USE_WINDOW_S = 60
+FIRST_SNAPSHOT_WAIT_S = 5
 _FRACTIONAL_SECONDS = re.compile(r"\.\d+")
 
 
@@ -114,7 +116,8 @@ class LiveFeed:
         self._parse = parse
         self._timeout_s = timeout_s
         self._client: httpx.AsyncClient | None = None
-        self._fetch_lock = asyncio.Lock()
+        self._refreshing: asyncio.Task[None] | None = None
+        self._last_used_at = 0.0
         self.snapshot: LiveSnapshot | None = None
         self._etag: str | None = None
         self._last_attempt_at = 0.0
@@ -131,9 +134,6 @@ class LiveFeed:
         if self._client is not None:
             await self._client.aclose()
 
-    def _attempted_recently(self) -> bool:
-        return time.time() - self._last_attempt_at < settings.live_feed_cache_ttl_s
-
     async def _download(self) -> None:
         headers = {"If-None-Match": self._etag} if self._etag and self.snapshot else {}
         r = await self._http().get(self.url, headers=headers)
@@ -143,21 +143,36 @@ class LiveFeed:
         self.snapshot = await asyncio.to_thread(self._parse, r.content)
         self._etag = r.headers.get("etag")
 
-    async def get(self) -> LiveSnapshot | None:
-        if self._attempted_recently():
-            return self.snapshot
-        async with self._fetch_lock:
-            if self._attempted_recently():
-                return self.snapshot
-            try:
-                await self._download()
-                self.last_error = None
-            except Exception as e:  # noqa: BLE001 – keep last snapshot
-                log.warning("Nie udało się pobrać danych live %s: %s", self.source_id, e)
-                self.last_error = f"{type(e).__name__}: {e}"
+    async def _refresh(self) -> None:
+        try:
+            await self._download()
+            self.last_error = None
+        except Exception as e:  # noqa: BLE001 – keep last snapshot
+            log.warning("Nie udało się pobrać danych live %s: %s", self.source_id, e)
+            self.last_error = f"{type(e).__name__}: {e}"
+        finally:
             # Also on failure: TTL doubles as backoff.
             self._last_attempt_at = time.time()
-            return self.snapshot
+            self._refreshing = None
+
+    def _refresh_if_older_than(self, max_age_s: float) -> asyncio.Task[None] | None:
+        if self._refreshing is None and time.time() - self._last_attempt_at >= max_age_s:
+            self._refreshing = asyncio.create_task(self._refresh())
+        return self._refreshing
+
+    async def keep_fresh(self) -> None:
+        in_use = time.time() - self._last_used_at < IN_USE_WINDOW_S
+        refreshing = self._refresh_if_older_than(
+            settings.live_feed_cache_ttl_s if in_use else settings.live_feed_idle_refresh_s)
+        if refreshing is not None:
+            await asyncio.shield(refreshing)
+
+    async def get(self) -> LiveSnapshot | None:
+        self._last_used_at = time.time()
+        refreshing = self._refresh_if_older_than(settings.live_feed_cache_ttl_s)
+        if refreshing is not None and not self.usable(self.snapshot, time.time()):
+            await asyncio.wait({refreshing}, timeout=FIRST_SNAPSHOT_WAIT_S)
+        return self.snapshot
 
     def usable(self, snapshot: LiveSnapshot | None, now: float) -> bool:
         return bool(snapshot and snapshot.feed_ts and now - snapshot.feed_ts <= settings.live_feed_max_age_s)

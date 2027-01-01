@@ -18,11 +18,24 @@ class AsyncCache(Generic[T]):
         self._expires_at = 0.0
         self._loading: asyncio.Task[None] | None = None
 
+    def _start_loading(self) -> asyncio.Task[None]:
+        if self._loading is None:
+            self._loading = asyncio.create_task(self._reload())
+        return self._loading
+
     async def get(self) -> T:
         if time.monotonic() >= self._expires_at:
-            if self._loading is None:
-                self._loading = asyncio.create_task(self._reload())
-            await asyncio.shield(self._loading)
+            await asyncio.shield(self._start_loading())
+        return self._loaded()
+
+    async def get_within(self, wait_s: float) -> tuple[T | None, bool]:
+        if time.monotonic() >= self._expires_at:
+            await asyncio.wait({self._start_loading()}, timeout=wait_s)
+            if self._loading is not None:
+                return self._value, True
+        return self._loaded(), False
+
+    def _loaded(self) -> T:
         if self._error is not None and not (self._serve_stale and self._value is not None):
             raise self._error
         return self._value

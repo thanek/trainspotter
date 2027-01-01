@@ -5,7 +5,10 @@ const TRACK_VIEW_MARGIN = 1.3;
 const NEAREST_TRACK_TIMEOUT_MS = 4000;
 const FIX_FRESH_MS = 30000;
 const PRECISE_ENOUGH_M = 100;
+const AUTO_LOCATE_TIMEOUT_MS = 5000;
+const MANUAL_LOCATE_TIMEOUT_MS = 20000;
 const REFRESH_INTERVAL_MS = 20000;
+const GPS_PENDING_REFRESH_MS = 2000;
 const MOVE_DEBOUNCE_MS = 300;
 const LATE_THRESHOLD_MIN = 5;
 const LABELS_MIN_ZOOM = 10;
@@ -65,6 +68,37 @@ let locationWatchId = null;
 let lastFix = null;
 let framingUser = false;
 let framedAccuracyM = Infinity;
+let locatingAttempt = null;
+let locateButton = null;
+
+function finishLocating() {
+  locatingAttempt?.abort();
+  locatingAttempt = null;
+  locateButton.classList.remove("locating");
+}
+
+function giveUpLocating(message) {
+  stopFramingUser();
+  statusEl.textContent = message;
+}
+
+async function locationPermissionDecided(signal) {
+  const permission = await navigator.permissions?.query({ name: "geolocation" }).catch(() => null);
+  if (permission?.state !== "prompt") return;
+  await new Promise((resolve) => permission.addEventListener("change", resolve, { once: true, signal }));
+}
+
+async function limitLocatingTime(timeoutMs) {
+  finishLocating();
+  const attempt = new AbortController();
+  locatingAttempt = attempt;
+  locateButton.classList.add("locating");
+  await locationPermissionDecided(attempt.signal);
+  if (attempt.signal.aborted) return;
+  const deadline = setTimeout(() => giveUpLocating("Nie udało się ustalić położenia. Przycisk ◎ spróbuje ponownie."),
+    timeoutMs);
+  attempt.signal.addEventListener("abort", () => clearTimeout(deadline));
+}
 
 function drawUserLocation({ lat, lon, accuracyM }) {
   userLocationLayer.clearLayers();
@@ -102,6 +136,7 @@ function isMuchBetterThanFramed(fix) {
 
 function handlePosition({ coords, timestamp }) {
   lastFix = { lat: coords.latitude, lon: coords.longitude, accuracyM: coords.accuracy, timestamp };
+  finishLocating();
   drawUserLocation(lastFix);
   if (framingUser && isMuchBetterThanFramed(lastFix)) frameUser(lastFix);
 }
@@ -109,36 +144,41 @@ function handlePosition({ coords, timestamp }) {
 function handlePositionError(error) {
   if (framingUser && !lastFix) statusEl.textContent = "Brak zgody na lokalizację albo jest niedostępna.";
   if (error.code !== error.PERMISSION_DENIED) return;
+  stopFramingUser();
   navigator.geolocation.clearWatch(locationWatchId);
   locationWatchId = null;
   lastFix = null;
   userLocationLayer.clearLayers();
 }
 
-function watchUserLocation() {
+function watchUserLocation(timeoutMs = AUTO_LOCATE_TIMEOUT_MS) {
   if (!("geolocation" in navigator)) {
-    statusEl.textContent = "Ta przeglądarka nie udostępnia lokalizacji.";
+    giveUpLocating("Ta przeglądarka nie udostępnia lokalizacji.");
     return;
   }
-  if (locationWatchId !== null) return;
-  locationWatchId = navigator.geolocation.watchPosition(handlePosition, handlePositionError,
-    { enableHighAccuracy: true });
+  if (locationWatchId === null) {
+    locationWatchId = navigator.geolocation.watchPosition(handlePosition, handlePositionError,
+      { enableHighAccuracy: true });
+  }
+  if (lastFix) return;
   navigator.geolocation.getCurrentPosition(
     (position) => { if (!lastFix) handlePosition(position); },
     () => {},
-    { enableHighAccuracy: false, maximumAge: FIX_FRESH_MS },
+    { enableHighAccuracy: false, maximumAge: FIX_FRESH_MS, timeout: timeoutMs },
   );
 }
 
-function startFramingUser() {
+function startFramingUser(timeoutMs) {
   framingUser = true;
   framedAccuracyM = Infinity;
   if (lastFix) frameUser(lastFix);
-  watchUserLocation();
+  else limitLocatingTime(timeoutMs);
+  watchUserLocation(timeoutMs);
 }
 
 function stopFramingUser() {
   framingUser = false;
+  finishLocating();
 }
 
 for (const gesture of ["pointerdown", "wheel", "keydown"]) {
@@ -156,8 +196,10 @@ const LocateControl = L.Control.extend({
     L.DomEvent.disableClickPropagation(button);
     button.addEventListener("click", () => {
       stopFollowing();
-      startFramingUser();
+      statusEl.textContent = "Ustalam położenie…";
+      startFramingUser(MANUAL_LOCATE_TIMEOUT_MS);
     });
+    locateButton = button;
     return button;
   },
 });
@@ -526,6 +568,12 @@ function render(collection) {
 
 let inFlight = null;
 let refreshTimer = null;
+let refreshedForPendingGps = false;
+
+function nextRefreshDelay(gpsPending) {
+  refreshedForPendingGps = gpsPending && !refreshedForPendingGps;
+  return refreshedForPendingGps ? GPS_PENDING_REFRESH_MS : REFRESH_INTERVAL_MS;
+}
 
 function bboxParam() {
   const b = map.getBounds();
@@ -550,6 +598,7 @@ async function refresh() {
   inFlight?.abort();
   inFlight = new AbortController();
   loadCoverage().catch(() => null);
+  let gpsPending = false;
   try {
     if (followed?.trainId) await trackFollowedTrain().catch(() => null);
     refreshRouteDialog().catch(() => null);
@@ -564,6 +613,7 @@ async function refresh() {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     render(data);
+    gpsPending = data.gpsPending;
     const time = new Date(data.generatedAt).toLocaleTimeString("pl-PL");
     const overview = data.mode === "overview" ? " · widok uproszczony" : "";
     const following = followed ? ` · śledzę ${followed.carrier} ${followed.number}` : "";
@@ -573,7 +623,7 @@ async function refresh() {
     if (err.name === "AbortError") return;
     statusEl.textContent = `Błąd pobierania: ${err.message}`;
   }
-  refreshTimer = setTimeout(refresh, REFRESH_INTERVAL_MS);
+  refreshTimer = setTimeout(refresh, nextRefreshDelay(gpsPending));
 }
 
 function debounce(fn, ms) {
@@ -1039,7 +1089,7 @@ function start() {
   else if (shared.query) runSearch({ focusIfUnambiguous: !shared.view });
   const linkFocusesSomething = Boolean(shared.follow || shared.trainId || shared.stationId);
   if (linkFocusesSomething) watchUserLocation();
-  else startFramingUser();
+  else startFramingUser(AUTO_LOCATE_TIMEOUT_MS);
 }
 
 function registerServiceWorker() {

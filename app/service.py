@@ -6,7 +6,7 @@ import sqlite3
 import time
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from typing import Callable
+from typing import Callable, NamedTuple
 
 from . import wkd
 from .config import settings
@@ -179,27 +179,34 @@ def locate_trains(bbox: BBox, now: float, snapshot: LiveView | None, gps: dict[s
     return features
 
 
-async def _fetch_from(src: GpsSource) -> list[GpsFix]:
+class GpsReading(NamedTuple):
+    by_train: dict[str, GpsFix]
+    pending: bool = False
+
+
+async def _fetch_from(src: GpsSource) -> tuple[list[GpsFix], bool]:
     try:
-        fixes = await asyncio.wait_for(src.fetch(), settings.gps_timeout_s)
-        _gps_status[src.source_id] = {
-            "status": "ok", "updatedAt": max((f.observed_at for f in fixes), default=None), "detail": None,
-        }
-        return fixes
+        fixes, pending = await src.fetch_within(settings.gps_wait_s)
+        if not pending:
+            _gps_status[src.source_id] = {
+                "status": "ok", "updatedAt": max((f.observed_at for f in fixes), default=None), "detail": None,
+            }
+        return fixes, pending
     except Exception as e:  # noqa: BLE001 – fall back to estimate
         log.warning("Źródło GPS %s: %s", src.source_id, e)
         previous = _gps_status.get(src.source_id, {})
         _gps_status[src.source_id] = {"status": "error", "updatedAt": previous.get("updatedAt"),
                                       "detail": type(e).__name__}
-        return []
+        return [], False
 
 
-async def _fresh_fixes(now: float, bbox: BBox | None) -> list[GpsFix]:
+async def _fresh_fixes(now: float, bbox: BBox | None) -> tuple[list[GpsFix], bool]:
     if abs(time.time() - now) > settings.gps_fix_max_age_s:
-        return []
+        return [], False
     covering = [s for s in SOURCES if bbox is None or s.coverage.intersects(bbox)]
     results = await asyncio.gather(*(_fetch_from(s) for s in covering))
-    return [fix for fixes in results for fix in fixes if now - fix.observed_at <= settings.gps_fix_max_age_s]
+    fixes = [fix for found, _ in results for fix in found if now - fix.observed_at <= settings.gps_fix_max_age_s]
+    return fixes, any(pending for _, pending in results)
 
 
 def _train_numbers(run: _Run) -> frozenset[str]:
@@ -224,9 +231,14 @@ def _match_gps(fixes: list[GpsFix], now: float, snapshot: LiveView | None) -> di
     return match_fixes(candidates, fixes)
 
 
-async def gps_by_train(now: float, snapshot: LiveView | None, bbox: BBox | None = None) -> dict[str, GpsFix]:
-    fixes = await _fresh_fixes(now, bbox)
-    return await asyncio.to_thread(_match_gps, fixes, now, snapshot) if fixes else {}
+async def read_gps(now: float, snapshot: LiveView | None, bbox: BBox | None = None) -> GpsReading:
+    fixes, pending = await _fresh_fixes(now, bbox)
+    by_train = await asyncio.to_thread(_match_gps, fixes, now, snapshot) if fixes else {}
+    return GpsReading(by_train, pending)
+
+
+async def gps_by_train(now: float, snapshot: LiveView | None) -> dict[str, GpsFix]:
+    return (await read_gps(now, snapshot)).by_train
 
 
 def _schedule_status() -> dict:
@@ -267,7 +279,7 @@ async def _usable_snapshot(now: float) -> LiveView | None:
 
 def _require_static() -> None:
     static.ensure_fresh()
-    if not (static.ready and static.schema_is_current()):
+    if not static.usable:
         raise NotReady()
 
 
@@ -277,13 +289,14 @@ async def trains_in_bbox(bbox: BBox, now: float | None = None, include_bus: bool
     overview = bbox.diag_km > settings.overview_mode_min_diag_km
 
     snapshot = await _usable_snapshot(now)
-    gps = {} if overview else await gps_by_train(now, snapshot, bbox)
-    features = await asyncio.to_thread(locate_trains, bbox, now, snapshot, gps, overview, include_bus)
+    gps = GpsReading({}) if overview else await read_gps(now, snapshot, bbox)
+    features = await asyncio.to_thread(locate_trains, bbox, now, snapshot, gps.by_train, overview, include_bus)
 
     return {
         "type": "FeatureCollection",
         "generatedAt": iso(now),
         "mode": "overview" if overview else "detailed",
+        "gpsPending": gps.pending,
         "truncated": len(features) > settings.max_features,
         "sources": sources_status(),
         "features": features[: settings.max_features],

@@ -58,13 +58,10 @@ def test_detour_has_no_platforms():
 
 def test_database_with_an_outdated_schema_is_not_served(monkeypatch):
     class Outdated:
-        ready = True
+        usable = False
 
         def ensure_fresh(self):
             pass
-
-        def schema_is_current(self):
-            return False
 
     monkeypatch.setattr(service, "static", Outdated())
     with pytest.raises(NotReady):

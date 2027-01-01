@@ -75,28 +75,31 @@ Każdy pociąg ma w `properties.position`:
 
 Po uruchomieniu mapa centruje się na położeniu użytkownika, w przybliżeniu obejmującym najbliższą linię kolejową
 (co najmniej 1,5 km wokół). Położenie jest stale zaznaczone różową kropką z okręgiem dokładności.
-Widok zapisany w adresie URL jest używany tylko do czasu ustalenia położenia albo gdy nie jest ono dostępne.
+Automatyczne ustalanie położenia trwa najwyżej 5 s (bez czasu na odpowiedź na pytanie o zgodę). Do tego czasu
+i po jego przekroczeniu mapa pokazuje widok zapisany w adresie URL albo okolice Poznania. Położenie znalezione później
+jest tylko zaznaczane, bez przesuwania mapy. Przycisk ◎ szuka położenia przez najwyżej 20 s.
 Linki do pociągu lub stacji otwierają wskazany obiekt. Dotknięcie mapy przed ustaleniem położenia wyłącza
 automatyczne kadrowanie, a przycisk ◎ włącza je ponownie.
 
 ## Jak to działa
 
-Nic nie jest liczone w tle. Każde zapytanie wykonuje poniższe kroki tylko dla zadanego bbox:
+Serwer pobiera dane w tle, ale pozycje pociągów liczy tylko na żądanie. Każde zapytanie wykonuje poniższe kroki tylko dla zadanego bbox:
 
 1. Indeks R-tree w SQLite wybiera kursy, których trasa przecina bbox i które o tej porze mogą jechać.
-2. Feedy live (PLK i WKD, po jednym pliku) są pobierane tylko wtedy, gdy cache jest starszy niż 30 s.
-   Pobranie jest warunkowe (ETag), a równoległe zapytania czekają na jedno pobranie.
+2. Feedy live (PLK i WKD, po jednym pliku) są pobierane w tle: co 30 s, gdy ktoś używa aplikacji,
+   i co 5 min, gdy nikt (`TS_LIVE_FEED_IDLE_REFRESH_S`). Zapytanie od razu dostaje ostatnie pobrane dane, a czeka (do 5 s)
+   tylko wtedy, gdy nie ma żadnych aktualnych. Pobranie jest warunkowe (ETag).
 3. Pozycja jest interpolowana po kształcie toru (`shapes.txt`) między stacjami,
    z czasami rzeczywistymi lub prognozowanymi.
 4. Źródła GPS są odpytywane tylko wtedy, gdy ich zasięg przecina bbox. Świeży odczyt GPS (do 3 min) zastępuje estymację.
+   Zapytanie czeka na GPS najwyżej 0,3 s. Potem zwraca `gpsPending: true`, a aplikacja ponawia je po 2 s.
    Feedy GPS mają własne identyfikatory kursów, więc pojazd jest przypisywany do kursu po numerze pociągu (KD, KMŁ)
    albo po relacji i najbliższej szacowanej pozycji (ŁKA). Odczyt dalej niż 3 km od trasy kursu jest odrzucany,
    a pojazdy bez dopasowania nie są pokazywane.
 
 Przy bbox o przekątnej powyżej 150 km działa tryb `overview`: interpolacja po linii prostej, bez źródeł GPS.
 
-Rozkład jest odświeżany leniwie. Jeśli baza jest starsza niż 24 h, przy kolejnym zapytaniu
-rusza import w tle. Do czasu jego zakończenia używana jest stara baza,
+Rozkład jest odświeżany w tle, gdy baza jest starsza niż 24 h. Import działa w osobnym procesie. Do czasu jego zakończenia używana jest stara baza,
 chyba że aktualizacja aplikacji zmieniła jej schemat – wtedy API odpowiada `503` do końca importu.
 
 ## Źródła danych

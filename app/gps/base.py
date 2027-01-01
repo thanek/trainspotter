@@ -37,7 +37,10 @@ class GpsSource(ABC):
     coverage: BBox
 
     @abstractmethod
-    async def fetch(self) -> list[GpsFix]: ...
+    async def fetch_within(self, wait_s: float) -> tuple[list[GpsFix], bool]: ...
+
+    async def prepare(self) -> None:
+        return None
 
     async def aclose(self) -> None:
         return None

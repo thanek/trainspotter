@@ -35,11 +35,13 @@ class Settings:
     )
     wkd_live_feed_timeout_s: float = field(default_factory=lambda: _env_float("WKD_LIVE_FEED_TIMEOUT_S", 5))
     live_feed_cache_ttl_s: float = field(default_factory=lambda: _env_float("LIVE_FEED_CACHE_TTL_S", 30))
+    live_feed_idle_refresh_s: float = field(default_factory=lambda: _env_float("LIVE_FEED_IDLE_REFRESH_S", 300))
     live_feed_max_age_s: float = field(default_factory=lambda: _env_float("LIVE_FEED_MAX_AGE_S", 900))
 
     gps_fix_max_age_s: float = field(default_factory=lambda: _env_float("GPS_FIX_MAX_AGE_S", 180))
     gps_cache_ttl_s: float = field(default_factory=lambda: _env_float("GPS_CACHE_TTL_S", 15))
     gps_timeout_s: float = field(default_factory=lambda: _env_float("GPS_TIMEOUT_S", 5))
+    gps_wait_s: float = field(default_factory=lambda: _env_float("GPS_WAIT_S", 0.3))
 
     kd_positions_url: str = field(
         default_factory=lambda: _env("KD_POSITIONS_URL", "https://api.odt.org.pl/feed/rt/4/trip_update/")

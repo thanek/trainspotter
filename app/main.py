@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 import logging
 import mimetypes
@@ -10,7 +12,7 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import service
+from . import background, service
 from .config import settings
 from .geo import BBox
 from .gps import SOURCES
@@ -23,8 +25,12 @@ mimetypes.add_type("application/manifest+json", ".webmanifest")
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    service.static.ensure_fresh()
+    refreshing = asyncio.create_task(background.keep_fresh(service.static, service.LIVE_FEEDS, SOURCES))
     yield
+    refreshing.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await refreshing
+    await asyncio.to_thread(service.static.close)
     for feed in service.LIVE_FEEDS:
         await feed.aclose()
     for source in SOURCES:

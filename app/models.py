@@ -114,6 +114,7 @@ class TrainCollection(BaseModel):
     type: Literal["FeatureCollection"] = "FeatureCollection"
     generatedAt: str
     mode: Literal["detailed", "overview"]
+    gpsPending: bool = Field(description="Pozycje GPS są jeszcze pobierane; warto wkrótce ponowić zapytanie")
     truncated: bool
     sources: list[SourceInfo]
     features: list[TrainFeature]

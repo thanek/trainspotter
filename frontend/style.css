@@ -424,6 +424,11 @@ html, body {
 .panel.collapsed .panel-body { display: none; }
 
 .map-button[hidden] { display: none; }
+.map-button.locating { animation: locating 1s ease-in-out infinite alternate; }
+
+@keyframes locating {
+  to { color: var(--user); border-color: var(--user); }
+}
 
 .install-steps {
   display: grid;

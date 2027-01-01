@@ -84,7 +84,7 @@ class GtfsRtSource(GpsSource):
         self._timetable_url = timetable_url
         self._read_hints = read_hints
         self._client: httpx.AsyncClient | None = None
-        self._positions = AsyncCache(self._download_positions, settings.gps_cache_ttl_s, settings.gps_cache_ttl_s)
+        self._positions = AsyncCache(self._load_positions, settings.gps_cache_ttl_s, settings.gps_cache_ttl_s)
         self._hints = AsyncCache(self._download_hints, TIMETABLE_TTL_S, TIMETABLE_RETRY_S, serve_stale=True)
 
     async def _download(self, url: str) -> bytes:
@@ -102,8 +102,15 @@ class GtfsRtSource(GpsSource):
         hint_for, raw = await asyncio.gather(self._hints.get(), self._download(self._positions_url))
         return parse_positions(raw, self.source_id, self.agency_id, hint_for)
 
-    async def fetch(self) -> list[GpsFix]:
-        return await self._positions.get()
+    async def _load_positions(self) -> list[GpsFix]:
+        return await asyncio.wait_for(self._download_positions(), settings.gps_timeout_s)
+
+    async def fetch_within(self, wait_s: float) -> tuple[list[GpsFix], bool]:
+        fixes, pending = await self._positions.get_within(wait_s)
+        return fixes or [], pending
+
+    async def prepare(self) -> None:
+        await self._hints.get()
 
     async def aclose(self) -> None:
         if self._client is not None:
