@@ -7,12 +7,14 @@ import re
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
+from typing import Callable
 
 import httpx
 
 from .config import settings
 
 log = logging.getLogger(__name__)
+PLK_SOURCE_ID = "plk-opendata-mkuran"
 _FRACTIONAL_SECONDS = re.compile(r"\.\d+")
 
 
@@ -42,6 +44,8 @@ class LiveTrip:
     detour: bool
     stops: list[LiveStop]
     by_seq: dict[int, LiveStop] = field(default_factory=dict)
+    source_id: str = PLK_SOURCE_ID
+    confirms_passages: bool = True
 
 
 @dataclass(slots=True)
@@ -56,6 +60,15 @@ class LiveSnapshot:
             # trip_id is unstable upstream; feed author recommends number fallback.
             hit = self.by_number.get((agency_id, number, service_date))
         return hit
+
+
+@dataclass(frozen=True, slots=True)
+class LiveView:
+    snapshots: tuple[LiveSnapshot, ...]
+
+    def match(self, trip_id: str, service_date: str, agency_id: str | None, number: str | None) -> LiveTrip | None:
+        hits = (s.match(trip_id, service_date, agency_id, number) for s in self.snapshots)
+        return next((hit for hit in hits if hit is not None), None)
 
 
 def _parse_stop(raw: dict) -> LiveStop:
@@ -94,11 +107,12 @@ def parse_feed(raw: bytes) -> LiveSnapshot:
     return LiveSnapshot(parse_ts(data.get("timestamp")), by_trip, by_number)
 
 
-class PlkLiveFeed:
-    source_id = "plk-opendata-mkuran"
-
-    def __init__(self, url: str | None = None):
-        self.url = url or settings.live_feed_url
+class LiveFeed:
+    def __init__(self, source_id: str, url: str, parse: Callable[[bytes], LiveSnapshot], timeout_s: float = 30):
+        self.source_id = source_id
+        self.url = url
+        self._parse = parse
+        self._timeout_s = timeout_s
         self._client: httpx.AsyncClient | None = None
         self._fetch_lock = asyncio.Lock()
         self.snapshot: LiveSnapshot | None = None
@@ -109,7 +123,7 @@ class PlkLiveFeed:
     def _http(self) -> httpx.AsyncClient:
         if self._client is None:
             self._client = httpx.AsyncClient(
-                headers={"User-Agent": settings.user_agent}, follow_redirects=True, timeout=30
+                headers={"User-Agent": settings.user_agent}, follow_redirects=True, timeout=self._timeout_s
             )
         return self._client
 
@@ -126,7 +140,7 @@ class PlkLiveFeed:
         if r.status_code == httpx.codes.NOT_MODIFIED:
             return
         r.raise_for_status()
-        self.snapshot = await asyncio.to_thread(parse_feed, r.content)
+        self.snapshot = await asyncio.to_thread(self._parse, r.content)
         self._etag = r.headers.get("etag")
 
     async def get(self) -> LiveSnapshot | None:
@@ -139,7 +153,7 @@ class PlkLiveFeed:
                 await self._download()
                 self.last_error = None
             except Exception as e:  # noqa: BLE001 – keep last snapshot
-                log.warning("Nie udało się pobrać danych live: %s", e)
+                log.warning("Nie udało się pobrać danych live %s: %s", self.source_id, e)
                 self.last_error = f"{type(e).__name__}: {e}"
             # Also on failure: TTL doubles as backoff.
             self._last_attempt_at = time.time()

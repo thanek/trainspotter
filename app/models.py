@@ -15,7 +15,7 @@ class EstimateInfo(BaseModel):
     toStop: str
     progress: float = Field(description="0–1, postęp na odcinku fromStop → toStop")
     basedOn: EstimateBasis = Field(
-        description="confirmed – ostatnie zdarzenie potwierdzone przez PLK; forecast – prognoza PLK; "
+        description="confirmed – ostatnie zdarzenie potwierdzone przez PLK; forecast – prognoza PLK lub WKD; "
         "schedule – sam rozkład (brak danych live)"
     )
 

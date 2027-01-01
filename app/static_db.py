@@ -19,6 +19,7 @@ from typing import Iterable, Iterator, NamedTuple
 import httpx
 
 from .config import settings
+from .feeds import STATIC_FEEDS, StaticFeed
 from .geo import BBox, Polyline, haversine_km, nearest_point_on_segment
 
 log = logging.getLogger(__name__)
@@ -42,7 +43,7 @@ CREATE VIRTUAL TABLE track_rtree USING rtree(
   segment_id, min_lon, max_lon, min_lat, max_lat, +lat_a REAL, +lon_a REAL, +lat_b REAL, +lon_b REAL);
 """
 
-SCHEMA_VERSION = "4"
+SCHEMA_VERSION = "5"
 
 STATIONS_FROM_RAIL_STOP_TIMES = """
 INSERT INTO stations
@@ -162,36 +163,41 @@ def _with_computed_distances(points: list[tuple[int, float, float, float | None]
     return out
 
 
-def _import_reference_tables(con: sqlite3.Connection, zf: zipfile.ZipFile) -> dict[str, tuple[float, float]]:
+def _import_reference_tables(con: sqlite3.Connection, zf: zipfile.ZipFile,
+                             feed: StaticFeed) -> dict[str, tuple[float, float]]:
     con.executemany(
         "INSERT INTO agencies VALUES(?,?)",
-        ((r["agency_id"], r["agency_name"]) for r in _rows(zf, "agency.txt")),
+        ((feed.scoped_agency_id(r["agency_id"]), r["agency_name"]) for r in _rows(zf, "agency.txt")),
     )
     con.executemany(
         "INSERT INTO routes VALUES(?,?,?,?,?)",
         (
-            (r["route_id"], r.get("agency_id"), r.get("route_short_name"), r.get("route_long_name"),
-             int(r["route_type"]))
+            (feed.scoped_id(r["route_id"]), feed.scoped_agency_id(r.get("agency_id")), r.get("route_short_name"),
+             r.get("route_long_name"), int(r["route_type"]))
             for r in _rows(zf, "routes.txt")
         ),
     )
     coords: dict[str, tuple[float, float]] = {}
     for r in _rows(zf, "stops.txt"):
         if r.get("stop_lat"):
-            coords[r["stop_id"]] = (float(r["stop_lat"]), float(r["stop_lon"]))
+            stop_id = feed.scoped_id(r["stop_id"])
+            coords[stop_id] = (float(r["stop_lat"]), float(r["stop_lon"]))
             con.execute("INSERT INTO stops VALUES(?,?,?,?,?)",
-                        (r["stop_id"], r["stop_name"], *coords[r["stop_id"]], r.get("parent_station") or None))
-    con.executemany("INSERT INTO service_dates VALUES(?,?)", sorted(_expand_calendar(zf)))
+                        (stop_id, r["stop_name"], *coords[stop_id], feed.scoped_id(r.get("parent_station"))))
+    con.executemany("INSERT INTO service_dates VALUES(?,?)",
+                    sorted((day, feed.scoped_id(service_id)) for day, service_id in _expand_calendar(zf)))
     return coords
 
 
-def _import_trips(con: sqlite3.Connection, zf: zipfile.ZipFile) -> dict[str, int]:
+def _import_trips(con: sqlite3.Connection, zf: zipfile.ZipFile, feed: StaticFeed) -> dict[str, int]:
     trip_idx: dict[str, int] = {}
     rows = []
-    for i, r in enumerate(_rows(zf, "trips.txt")):
+    first_idx = con.execute("SELECT COALESCE(MAX(trip_idx) + 1, 0) FROM trips").fetchone()[0]
+    for i, r in enumerate(_rows(zf, "trips.txt"), first_idx):
         trip_idx[r["trip_id"]] = i
         rows.append((
-            i, r["trip_id"], r["route_id"], r["service_id"], r.get("shape_id") or None,
+            i, feed.scoped_id(r["trip_id"]), feed.scoped_id(r["route_id"]), feed.scoped_id(r["service_id"]),
+            feed.scoped_id(r.get("shape_id")),
             r.get("trip_short_name") or None, r.get("trip_headsign") or None,
             r.get("plk_category_code") or None, r.get("plk_train_number") or r.get("trip_short_name") or None,
             r.get("plk_train_name") or None,
@@ -200,7 +206,7 @@ def _import_trips(con: sqlite3.Connection, zf: zipfile.ZipFile) -> dict[str, int
     return trip_idx
 
 
-def _import_stop_times(con: sqlite3.Connection, zf: zipfile.ZipFile, trip_idx: dict[str, int],
+def _import_stop_times(con: sqlite3.Connection, zf: zipfile.ZipFile, feed: StaticFeed, trip_idx: dict[str, int],
                        coords: dict[str, tuple[float, float]]) -> None:
     extents: dict[int, _TripExtent] = {}
 
@@ -214,10 +220,11 @@ def _import_stop_times(con: sqlite3.Connection, zf: zipfile.ZipFile, trip_idx: d
             arr, dep = parse_gtfs_time(arr_raw), parse_gtfs_time(dep_raw)
             extent = extents.setdefault(ti, _TripExtent())
             extent.include_time(arr, dep)
-            if r["stop_id"] in coords:
-                extent.include_point(*coords[r["stop_id"]])
+            stop_id = feed.scoped_id(r["stop_id"])
+            if stop_id in coords:
+                extent.include_point(*coords[stop_id])
             dist = r.get("shape_dist_traveled")
-            yield ti, int(r["stop_sequence"]), r["stop_id"], arr, dep, float(dist) if dist else None
+            yield ti, int(r["stop_sequence"]), stop_id, arr, dep, float(dist) if dist else None
 
     con.executemany("INSERT INTO stop_times VALUES(?,?,?,?,?,?)", rows())
     con.executemany(
@@ -235,11 +242,11 @@ def _import_stop_times(con: sqlite3.Connection, zf: zipfile.ZipFile, trip_idx: d
     )
 
 
-def _import_shapes(con: sqlite3.Connection, zf: zipfile.ZipFile) -> None:
+def _import_shapes(con: sqlite3.Connection, zf: zipfile.ZipFile, feed: StaticFeed) -> None:
     shapes: dict[str, list[tuple[int, float, float, float | None]]] = {}
     for r in _rows(zf, "shapes.txt"):
         dist = r.get("shape_dist_traveled")
-        shapes.setdefault(r["shape_id"], []).append((
+        shapes.setdefault(feed.scoped_id(r["shape_id"]), []).append((
             int(r["shape_pt_sequence"]), float(r["shape_pt_lat"]), float(r["shape_pt_lon"]),
             float(dist) if dist else None,
         ))
@@ -255,6 +262,36 @@ def _import_shapes(con: sqlite3.Connection, zf: zipfile.ZipFile) -> None:
             yield shape_id, packed.tobytes()
 
     con.executemany("INSERT INTO shapes VALUES(?,?)", rows())
+
+
+def _stop_distances(line: Polyline, stops: Iterable[tuple[float, float]]) -> list[float]:
+    distances: list[float] = []
+    for lat, lon in stops:
+        distances.append(line.km_nearest_to(lat, lon, distances[-1] if distances else 0.0))
+    return distances
+
+
+def _fill_missing_stop_distances(con: sqlite3.Connection) -> None:
+    calls_by_trip: dict[tuple[int, str], list[tuple[int, str, float, float]]] = {}
+    for trip_idx, shape_id, *call in con.execute(
+        """
+        SELECT t.trip_idx, t.shape_id, st.seq, st.stop_id, s.lat, s.lon
+        FROM trips t JOIN stop_times st ON st.trip_idx = t.trip_idx JOIN stops s ON s.stop_id = st.stop_id
+        WHERE t.shape_id IN (SELECT shape_id FROM shapes)
+          AND NOT EXISTS (SELECT 1 FROM stop_times k WHERE k.trip_idx = t.trip_idx AND k.dist IS NOT NULL)
+        ORDER BY t.trip_idx, st.seq
+        """
+    ):
+        calls_by_trip.setdefault((trip_idx, shape_id), []).append(tuple(call))
+    distances_by_pattern: dict[tuple, list[float]] = {}
+    for (trip_idx, shape_id), calls in calls_by_trip.items():
+        pattern = (shape_id, *(stop_id for _, stop_id, _, _ in calls))
+        if pattern not in distances_by_pattern:
+            blob = con.execute("SELECT data FROM shapes WHERE shape_id = ?", (shape_id,)).fetchone()[0]
+            distances_by_pattern[pattern] = _stop_distances(
+                Polyline.from_blob(blob), ((lat, lon) for _, _, lat, lon in calls))
+        con.executemany("UPDATE stop_times SET dist = ? WHERE trip_idx = ? AND seq = ?",
+                        ((km, trip_idx, call[0]) for km, call in zip(distances_by_pattern[pattern], calls)))
 
 
 def _import_track_segments(con: sqlite3.Connection) -> None:
@@ -280,25 +317,31 @@ def _import_track_segments(con: sqlite3.Connection) -> None:
     )
 
 
-def build_database(zip_path: Path, db_path: Path) -> None:
+def _import_feed(con: sqlite3.Connection, feed: StaticFeed, zip_path: Path) -> str | None:
+    with zipfile.ZipFile(zip_path) as zf:
+        coords = _import_reference_tables(con, zf, feed)
+        trip_idx = _import_trips(con, zf, feed)
+        _import_stop_times(con, zf, feed, trip_idx, coords)
+        _import_shapes(con, zf, feed)
+        return next((r.get("feed_version") for r in _rows(zf, "feed_info.txt")), None)
+
+
+def build_database(archives: dict[StaticFeed, Path], db_path: Path) -> None:
     started = time.monotonic()
     building = db_path.with_suffix(".building")
     building.unlink(missing_ok=True)
     con = sqlite3.connect(building)
     try:
         con.executescript("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF;" + SCHEMA)
-        with zipfile.ZipFile(zip_path) as zf:
-            coords = _import_reference_tables(con, zf)
-            trip_idx = _import_trips(con, zf)
-            _import_stop_times(con, zf, trip_idx, coords)
-            con.execute("CREATE INDEX stop_times_by_stop ON stop_times(stop_id, dep_s)")
-            _import_shapes(con, zf)
-            _import_track_segments(con)
-            con.execute(STATIONS_FROM_RAIL_STOP_TIMES, (BUS_ROUTE_TYPE,))
-            feed_version = next((r.get("feed_version") for r in _rows(zf, "feed_info.txt")), None)
+        versions = {feed.name: _import_feed(con, feed, zip_path) for feed, zip_path in archives.items()}
+        con.execute("CREATE INDEX stop_times_by_stop ON stop_times(stop_id, dep_s)")
+        _fill_missing_stop_distances(con)
+        _import_track_segments(con)
+        con.execute(STATIONS_FROM_RAIL_STOP_TIMES, (BUS_ROUTE_TYPE,))
+        feed_version = ", ".join(f"{name}={version or '?'}" for name, version in versions.items())
         con.executemany(
             "INSERT INTO meta VALUES(?,?)",
-            [("feed_version", feed_version or ""), ("imported_at", str(time.time())),
+            [("feed_version", feed_version), ("imported_at", str(time.time())),
              ("schema_version", SCHEMA_VERSION)],
         )
         con.commit()
@@ -316,7 +359,35 @@ def download(url: str, dest: Path) -> None:
         with open(partial, "wb") as f:
             for chunk in r.iter_bytes(1 << 20):
                 f.write(chunk)
-    os.replace(partial, dest)
+    with zipfile.ZipFile(partial):
+        os.replace(partial, dest)
+
+
+def download_feeds(feeds: Iterable[StaticFeed], directory: Path) -> dict[StaticFeed, Path]:
+    archives: dict[StaticFeed, Path] = {}
+    for feed in feeds:
+        archive = directory / feed.archive_name
+        try:
+            log.info("Pobieram rozkład z %s", feed.url)
+            download(feed.url, archive)
+        except Exception as e:  # noqa: BLE001 – optional feed must not block the required one
+            if feed.required:
+                raise
+            log.warning("Nie udało się pobrać rozkładu %s: %s", feed.name, e)
+        if archive.exists():
+            archives[feed] = archive
+    return archives
+
+
+def build_with_optional_feeds(archives: dict[StaticFeed, Path], db_path: Path) -> None:
+    try:
+        build_database(archives, db_path)
+    except Exception:
+        required = {feed: path for feed, path in archives.items() if feed.required}
+        if required == archives:
+            raise
+        log.exception("Import z dodatkowymi rozkładami nie powiódł się, pomijam je")
+        build_database(required, db_path)
 
 
 def _in_chunks(items: Iterable, size: int = SQL_IN_CHUNK) -> Iterator[list]:
@@ -367,10 +438,7 @@ class StaticData:
     def _import_in_background(self) -> None:
         try:
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
-            zip_path = self.db_path.parent / "polish_trains.zip"
-            log.info("Pobieram rozkład z %s", settings.gtfs_url)
-            download(settings.gtfs_url, zip_path)
-            build_database(zip_path, self.db_path)
+            build_with_optional_feeds(download_feeds(STATIC_FEEDS, self.db_path.parent), self.db_path)
             self.last_error = None
         except Exception as e:  # noqa: BLE001 – reported via /sources; old DB stays
             log.exception("Import rozkładu nie powiódł się")
@@ -514,6 +582,16 @@ class StaticData:
             for trip_idx, *stop in rows:
                 out.setdefault(trip_idx, []).append(StaticStop(*stop))
         return out
+
+    def stop_times_by_trip_id(self, trip_ids: Iterable[str]) -> dict[str, list[StaticStop]]:
+        with self.connect() as con:
+            trip_id_by_idx = {
+                trip_idx: trip_id
+                for chunk in _in_chunks(trip_ids)
+                for trip_idx, trip_id in con.execute(
+                    f"SELECT trip_idx, trip_id FROM trips WHERE trip_id IN ({_placeholders(chunk)})", chunk)
+            }
+            return {trip_id_by_idx[idx]: stops for idx, stops in self.stop_times_for(con, trip_id_by_idx).items()}
 
     @staticmethod
     def stops_by_id(con: sqlite3.Connection, stop_ids: Iterable[str]) -> dict[str, sqlite3.Row]:

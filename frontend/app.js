@@ -25,7 +25,7 @@ function boundsAround({ lon, lat }, radiusKm) {
 const map = L.map("map", { preferCanvas: true, zoomSnap: 0.5, zoomControl: false });
 L.control.zoom({ position: "topright" }).addTo(map);
 map.fitBounds(boundsAround(POZNAN, DEFAULT_RADIUS_KM));
-map.attributionControl.addAttribution('Dane: <a href="https://mkuran.pl/gtfs/">PKP PLK / mkuran.pl</a>');
+map.attributionControl.addAttribution('Dane: <a href="https://mkuran.pl/gtfs/">PKP PLK, WKD / mkuran.pl</a>');
 map.attributionControl.addAttribution('GPS: <a href="https://odt.org.pl/pl/data">KD, ŁKA, KMŁ / ODT</a>');
 
 L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
@@ -198,11 +198,12 @@ function formatAge(iso) {
 const BASIS_LABEL = {
   gps: "GPS",
   confirmed: "szacowana (ostatni przejazd potwierdzony przez PLK)",
-  forecast: "szacowana (prognoza PLK)",
+  forecast: "szacowana (prognoza)",
   schedule: "szacowana (wg rozkładu)",
 };
 
 const SOURCE_LABEL = {
+  "wkd-mkuran": "WKD / mkuran.pl",
   "gps-kd": "Koleje Dolnośląskie / ODT",
   "gps-lka": "Łódzka Kolej Aglomeracyjna / ODT",
   "gps-kml": "Koleje Małopolskie / ODT",
@@ -910,7 +911,7 @@ const routeStopsEl = document.getElementById("route-stops");
 let routeDialogTrainId = null;
 
 const STOP_PROGRESS_LABEL = { current: "pociąg na stacji", next: "następna stacja" };
-const TIME_BASIS_TITLE = { confirmed: "potwierdzone przez PLK", forecast: "prognoza PLK" };
+const TIME_BASIS_TITLE = { confirmed: "potwierdzone przez PLK", forecast: "prognoza" };
 
 function delayBadgeHtml(delay, basis) {
   const forecastClass = basis === "forecast" ? " forecast" : "";

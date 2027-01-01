@@ -156,19 +156,21 @@ def _observed_at(tl: list[StopPoint], last_confirmed: int, now: float) -> float 
     return stop.dep if stop.dep <= now else stop.arr
 
 
-def _is_running(tl: list[StopPoint], now: float, has_live: bool) -> bool:
+def _is_running(tl: list[StopPoint], now: float, awaits_confirmation: bool) -> bool:
     terminus = tl[-1]
-    hold_at_terminus = UNCONFIRMED_TERMINUS_HOLD_S if has_live and not terminus.confirmed else 0
+    hold_at_terminus = UNCONFIRMED_TERMINUS_HOLD_S if awaits_confirmation and not terminus.confirmed else 0
     return tl[0].dep <= now <= terminus.arr + hold_at_terminus
 
 
-def estimate(tl: list[StopPoint], now: float, has_live: bool, shape: Polyline | None = None) -> Estimate | None:
-    if len(tl) < 2 or not _is_running(tl, now, has_live):
+def estimate(tl: list[StopPoint], now: float, has_live: bool, shape: Polyline | None = None,
+             confirms_passages: bool = True) -> Estimate | None:
+    awaits_confirmation = has_live and confirms_passages
+    if len(tl) < 2 or not _is_running(tl, now, awaits_confirmation):
         return None
     loc = _locate_by_time(tl, now)
     last_confirmed = _last_confirmed_idx(tl) if has_live else -1
     held = False
-    if has_live:
+    if awaits_confirmation:
         loc, held = _apply_confirmation_limit(tl, loc, now, last_confirmed)
     lat, lon, brg, method = _position(tl, loc, shape)
     status: EstimatedStatus = "held" if held else ("at_stop" if loc.at_stop else "moving")

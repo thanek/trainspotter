@@ -24,11 +24,16 @@ class Settings:
     app_variant: str = field(default_factory=lambda: _env("APP_VARIANT", "prod"))
 
     gtfs_url: str = field(default_factory=lambda: _env("GTFS_URL", "https://mkuran.pl/gtfs/polish_trains.zip"))
+    wkd_gtfs_url: str = field(default_factory=lambda: _env("WKD_GTFS_URL", "https://mkuran.pl/gtfs/wkd.zip"))
     static_max_age_s: float = field(default_factory=lambda: _env_float("STATIC_MAX_AGE_S", 24 * 3600))
 
     live_feed_url: str = field(
         default_factory=lambda: _env("LIVE_FEED_URL", "https://mkuran.pl/gtfs/polish_trains/updates.json")
     )
+    wkd_live_feed_url: str = field(
+        default_factory=lambda: _env("WKD_LIVE_FEED_URL", "https://mkuran.pl/gtfs/wkd.pb")
+    )
+    wkd_live_feed_timeout_s: float = field(default_factory=lambda: _env_float("WKD_LIVE_FEED_TIMEOUT_S", 5))
     live_feed_cache_ttl_s: float = field(default_factory=lambda: _env_float("LIVE_FEED_CACHE_TTL_S", 30))
     live_feed_max_age_s: float = field(default_factory=lambda: _env_float("LIVE_FEED_MAX_AGE_S", 900))
 

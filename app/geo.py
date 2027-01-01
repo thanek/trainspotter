@@ -121,5 +121,20 @@ class Polyline:
         segments = zip(points, points[1:] or points)
         return min(haversine_km(lat, lon, *nearest_point_on_segment(lat, lon, a, b)) for a, b in segments)
 
+    def km_nearest_to(self, lat: float, lon: float, from_km: float = 0.0) -> float:
+        nearest_km, nearest_distance = from_km, math.inf
+        for i in range(len(self) - 1):
+            if self.cumulative_km[i + 1] <= from_km:
+                continue
+            a, b = (self.lats[i], self.lons[i]), (self.lats[i + 1], self.lons[i + 1])
+            point = nearest_point_on_segment(lat, lon, a, b)
+            distance = haversine_km(lat, lon, *point)
+            if distance < nearest_distance:
+                length = haversine_km(*a, *b)
+                t = haversine_km(*a, *point) / length if length else 0.0
+                nearest_km = lerp(self.cumulative_km[i], self.cumulative_km[i + 1], t)
+                nearest_distance = distance
+        return max(from_km, nearest_km)
+
     def coordinates(self) -> list[list[float]]:
         return [[round(lon, 6), round(lat, 6)] for lat, lon in zip(self.lats, self.lons)]

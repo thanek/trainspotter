@@ -2,7 +2,7 @@
 
 Mapa pociągów w Polsce na żywo. Backend udostępnia jedno API, które zwraca pozycje
 pociągów w zadanym obszarze. Pozycja pochodzi z GPS, jeśli źródło jest dostępne,
-a w przeciwnym razie jest szacowana na podstawie danych PKP PLK.
+a w przeciwnym razie jest szacowana na podstawie danych PKP PLK i WKD.
 
 ## Uruchomienie lokalne (venv)
 
@@ -64,9 +64,9 @@ w pasku adresu). Instalacja i service worker wymagają HTTPS (wyjątek: `localho
 Każdy pociąg ma w `properties.position`:
 
 - `accuracy`: `gps` albo `estimated`,
-- `source`: identyfikator źródła (`gtfs-schedule`, `plk-opendata-mkuran`, `gps-kd`, `gps-lka`, `gps-kml`),
+- `source`: identyfikator źródła (`gtfs-schedule`, `plk-opendata-mkuran`, `wkd-mkuran`, `gps-kd`, `gps-lka`, `gps-kml`),
 - `observedAt`: czas pomiaru GPS albo ostatniego zdarzenia potwierdzonego przez PLK,
-- `estimate.basedOn`: `confirmed` (ostatni przejazd potwierdzony), `forecast` (prognoza PLK) albo `schedule` (sam rozkład).
+- `estimate.basedOn`: `confirmed` (ostatni przejazd potwierdzony), `forecast` (prognoza PLK lub WKD) albo `schedule` (sam rozkład).
 
 `status` przyjmuje wartości `moving`, `at_stop`, `held` i `unknown` (pozycja z GPS bez informacji o postoju). `held` oznacza, że PLK od ponad
 10 minut nie potwierdziło przejazdu przez następną stację, więc pociąg jest pokazywany na niej.
@@ -84,7 +84,7 @@ automatyczne kadrowanie, a przycisk ◎ włącza je ponownie.
 Nic nie jest liczone w tle. Każde zapytanie wykonuje poniższe kroki tylko dla zadanego bbox:
 
 1. Indeks R-tree w SQLite wybiera kursy, których trasa przecina bbox i które o tej porze mogą jechać.
-2. Feed live (cały kraj, jeden plik) jest pobierany tylko wtedy, gdy cache jest starszy niż 30 s.
+2. Feedy live (PLK i WKD, po jednym pliku) są pobierane tylko wtedy, gdy cache jest starszy niż 30 s.
    Pobranie jest warunkowe (ETag), a równoległe zapytania czekają na jedno pobranie.
 3. Pozycja jest interpolowana po kształcie toru (`shapes.txt`) między stacjami,
    z czasami rzeczywistymi lub prognozowanymi.
@@ -103,6 +103,10 @@ rusza import w tle. Do czasu jego zakończenia używana jest stara baza.
 - Rozkład: [mkuran.pl/gtfs – Polish Trains](https://mkuran.pl/gtfs/) (dane PKP PLK, warunki ponownego wykorzystania PKP PLK i KM).
 - Dane live: `updates.json` z tego samego serwisu (CC BY 4.0 + warunki PKP PLK).
   Bywa, że feed nie aktualizuje się przez ponad godzinę. Feed starszy niż 15 min jest pomijany i system przechodzi na sam rozkład.
+- WKD: rozkład `wkd.zip` i prognozy odjazdów `wkd.pb` (GTFS-RT) z tego samego serwisu (CC0). Rozkład trafia do tej samej
+  bazy z prefiksem `WKD_`. Gdy nie da się go pobrać, używany jest poprzedni plik, a bez niego import pomija WKD.
+  Feed nie potwierdza przejazdów i pomija minięte przystanki, dlatego pociągi WKD nie mają stanu `held`,
+  a opóźnienie na minionych przystankach jest odtwarzane z najbliższej prognozy.
 - Podkład: OpenStreetMap, tory: OpenRailwayMap.
 - GPS: Koleje Dolnośląskie, Łódzka Kolej Aglomeracyjna i Koleje Małopolskie (GTFS-RT, przez katalog
   [Otwarte Dane Transportowe](https://odt.org.pl/pl/data)). Do dopasowania służą rozkłady GTFS tych przewoźników.
@@ -113,4 +117,4 @@ rusza import w tle. Do czasu jego zakończenia używana jest stara baza.
 ## Konfiguracja
 
 Zmienne środowiskowe `TS_*`, patrz `app/config.py`. Najważniejsze: `TS_DATA_DIR`,
-`TS_LIVE_FEED_CACHE_TTL_S`, `TS_GPS_CACHE_TTL_S`, `TS_{KD,LKA,KML}_{POSITIONS,TIMETABLE}_URL`, `TS_OVERVIEW_MODE_MIN_DIAG_KM`, `TS_MAX_ASSUMED_DELAY_S`.
+`TS_LIVE_FEED_CACHE_TTL_S`, `TS_WKD_GTFS_URL`, `TS_WKD_LIVE_FEED_URL`, `TS_GPS_CACHE_TTL_S`, `TS_{KD,LKA,KML}_{POSITIONS,TIMETABLE}_URL`, `TS_OVERVIEW_MODE_MIN_DIAG_KM`, `TS_MAX_ASSUMED_DELAY_S`.

@@ -25,7 +25,8 @@ mimetypes.add_type("application/manifest+json", ".webmanifest")
 async def lifespan(_: FastAPI):
     service.static.ensure_fresh()
     yield
-    await service.live.aclose()
+    for feed in service.LIVE_FEEDS:
+        await feed.aclose()
     for source in SOURCES:
         await source.aclose()
 
