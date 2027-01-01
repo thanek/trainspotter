@@ -959,7 +959,7 @@ function routeStopHtml(stop, progress, index, count) {
   const label = STOP_PROGRESS_LABEL[progress];
   return `<li class="route-stop ${progress}">
     <span class="route-dot" aria-hidden="true"></span>
-    <span class="route-stop-name">${escapeHtml(stop.name)}${platformHtml(stop)}${label ? `<span class="route-stop-label">${label}</span>` : ""}</span>
+    <span class="route-stop-name">${escapeHtml(stop.name)} ${platformHtml(stop)}${label ? `<span class="route-stop-label">${label}</span>` : ""}</span>
     <span class="route-stop-times">${arrival}${departure}</span>
   </li>`;
 }

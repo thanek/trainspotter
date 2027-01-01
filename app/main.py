@@ -147,5 +147,12 @@ async def manifest():
     return Response(body, media_type="application/manifest+json")
 
 
+class RevalidatedStaticFiles(StaticFiles):
+    def file_response(self, *args, **kwargs) -> Response:
+        response = super().file_response(*args, **kwargs)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
 if settings.frontend_dir.is_dir():
-    app.mount("/", StaticFiles(directory=settings.frontend_dir, html=True), name="frontend")
+    app.mount("/", RevalidatedStaticFiles(directory=settings.frontend_dir, html=True), name="frontend")

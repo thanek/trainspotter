@@ -1,4 +1,4 @@
-const SHELL_CACHE = "trainspotter-shell-v3";
+const SHELL_CACHE = "trainspotter-shell-v4";
 const LIBRARY_CACHE = "trainspotter-libraries-v1";
 const KNOWN_CACHES = [SHELL_CACHE, LIBRARY_CACHE];
 
@@ -21,9 +21,13 @@ const VERSIONED_LIBRARIES = [
   "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js",
 ];
 
+function bypassingHttpCache(url) {
+  return new Request(url, { cache: "reload" });
+}
+
 self.addEventListener("install", (event) => {
   event.waitUntil(Promise.all([
-    caches.open(SHELL_CACHE).then((cache) => cache.addAll(SHELL_FILES)),
+    caches.open(SHELL_CACHE).then((cache) => cache.addAll(SHELL_FILES.map(bypassingHttpCache))),
     caches.open(LIBRARY_CACHE).then((cache) => cache.addAll(VERSIONED_LIBRARIES)),
   ]).then(() => self.skipWaiting()));
 });
