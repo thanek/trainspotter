@@ -746,6 +746,17 @@ function boardBadgeHtml(entry) {
   return delayBadgeHtml(entry.delayMinutes, entry.timeBasis);
 }
 
+const PLATFORM_NOTE = "Perony i tory wg rozkładu";
+
+function platformText({ platform, track }) {
+  return [platform && `peron ${platform}`, track && `tor ${track}`].filter(Boolean).join(", ");
+}
+
+function platformHtml(call) {
+  const text = platformText(call);
+  return text ? `<span class="platform">${escapeHtml(text)}</span>` : "";
+}
+
 function boardNoteHtml(entry) {
   if (entry.status === "at_station") return `<span class="board-note">na stacji</span>`;
   if (entry.kind === "arrival") return `<span class="board-note">przyjazd</span>`;
@@ -760,6 +771,7 @@ function boardRowHtml(entry) {
     <span class="board-main">
       <span class="board-train"><strong>${escapeHtml(train)}</strong> ${escapeHtml(entry.name ?? "")}</span>
       <span class="board-direction">${escapeHtml(direction)}</span>
+      ${platformHtml(entry)}
     </span>
     <span class="board-extra">${boardBadgeHtml(entry)}${boardNoteHtml(entry)}</span>
   </button></li>`;
@@ -778,7 +790,8 @@ function stationBoardHtml(board) {
   if (board in BOARD_STATUS_TEXT) return `<p class="muted board-status">${BOARD_STATUS_TEXT[board]}</p>`;
   if (!board.departures.length) return `<p class="muted board-status">Brak pociągów w najbliższych 4 godzinach.</p>`;
   return `<h3 class="board-title">Najbliższe pociągi</h3>
-    <ul class="board">${board.departures.map(boardRowHtml).join("")}</ul>`;
+    <ul class="board">${board.departures.map(boardRowHtml).join("")}</ul>
+    ${board.departures.some(platformText) ? `<p class="muted platform-note">${PLATFORM_NOTE}</p>` : ""}`;
 }
 
 function stationPopupHtml(station, board) {
@@ -907,6 +920,7 @@ searchInput.addEventListener("keydown", (e) => {
 const routeDialog = document.getElementById("route-dialog");
 const routeTitleEl = document.getElementById("route-title");
 const routeSubtitleEl = document.getElementById("route-subtitle");
+const routePlatformNoteEl = document.getElementById("route-platform-note");
 const routeStopsEl = document.getElementById("route-stops");
 let routeDialogTrainId = null;
 
@@ -945,7 +959,7 @@ function routeStopHtml(stop, progress, index, count) {
   const label = STOP_PROGRESS_LABEL[progress];
   return `<li class="route-stop ${progress}">
     <span class="route-dot" aria-hidden="true"></span>
-    <span class="route-stop-name">${escapeHtml(stop.name)}${label ? `<span class="route-stop-label">${label}</span>` : ""}</span>
+    <span class="route-stop-name">${escapeHtml(stop.name)}${platformHtml(stop)}${label ? `<span class="route-stop-label">${label}</span>` : ""}</span>
     <span class="route-stop-times">${arrival}${departure}</span>
   </li>`;
 }
@@ -954,6 +968,7 @@ function renderRouteDialog(detail) {
   const summary = detail.summary;
   routeTitleEl.textContent = [summary.category, summary.number, summary.name].filter(Boolean).join(" ");
   routeSubtitleEl.textContent = `${summary.origin} → ${summary.destination} · ${summary.carrier ?? ""}`;
+  routePlatformNoteEl.textContent = detail.stops.some(platformText) ? PLATFORM_NOTE : "";
   const progress = displayProgress(detail.stops);
   routeStopsEl.innerHTML = detail.stops
     .map((stop, i) => routeStopHtml(stop, progress[i], i, detail.stops.length))

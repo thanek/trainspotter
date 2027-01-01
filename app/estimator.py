@@ -27,6 +27,8 @@ class StopPoint:
     scheduled_arr: float | None
     scheduled_dep: float | None
     confirmed: bool = False
+    platform: str | None = None
+    track: str | None = None
 
 
 @dataclass(slots=True)
@@ -76,7 +78,8 @@ def build_timeline(stops: Sequence[StaticStop], service_day_start: float, live: 
         if out:
             arr = max(arr, out[-1].dep)
         out.append(StopPoint(st.stop_id, st.name, st.lat, st.lon, st.dist,
-                             arr, max(arr, dep), scheduled_arr, scheduled_dep, confirmed))
+                             arr, max(arr, dep), scheduled_arr, scheduled_dep, confirmed,
+                             st.platform, st.track))
     return out
 
 

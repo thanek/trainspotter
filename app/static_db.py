@@ -36,6 +36,7 @@ CREATE TABLE trips(
 CREATE TABLE service_dates(date TEXT, service_id TEXT, PRIMARY KEY(date, service_id)) WITHOUT ROWID;
 CREATE TABLE stop_times(
   trip_idx INTEGER, seq INTEGER, stop_id TEXT, arr_s INTEGER, dep_s INTEGER, dist REAL,
+  platform TEXT, track TEXT,
   PRIMARY KEY(trip_idx, seq)) WITHOUT ROWID;
 CREATE TABLE shapes(shape_id TEXT PRIMARY KEY, data BLOB);
 CREATE VIRTUAL TABLE trip_rtree USING rtree(trip_idx, min_lon, max_lon, min_lat, max_lat);
@@ -43,7 +44,7 @@ CREATE VIRTUAL TABLE track_rtree USING rtree(
   segment_id, min_lon, max_lon, min_lat, max_lat, +lat_a REAL, +lon_a REAL, +lat_b REAL, +lon_b REAL);
 """
 
-SCHEMA_VERSION = "5"
+SCHEMA_VERSION = "6"
 
 STATIONS_FROM_RAIL_STOP_TIMES = """
 INSERT INTO stations
@@ -68,6 +69,7 @@ LEFT JOIN agencies a ON a.agency_id = r.agency_id
 """
 
 BUS_ROUTE_TYPE = 3
+BUS_STOP_PLATFORM = "BUS"
 SHAPE_OVERHANG_PAD_DEG = 0.02
 SQL_IN_CHUNK = 500
 SHAPE_CACHE_LIMIT = 2000
@@ -94,6 +96,8 @@ class StaticStop(NamedTuple):
     arr_s: int
     dep_s: int
     dist: float | None
+    platform: str | None = None
+    track: str | None = None
 
 
 @dataclass(slots=True)
@@ -132,6 +136,12 @@ def _rows(zf: zipfile.ZipFile, name: str) -> Iterator[dict[str, str]]:
         return
     with zf.open(name) as f:
         yield from csv.DictReader(io.TextIOWrapper(f, encoding="utf-8-sig", newline=""))
+
+
+def _platform_and_track(row: dict[str, str]) -> tuple[str | None, str | None]:
+    if row.get("platform") == BUS_STOP_PLATFORM:
+        return None, None
+    return row.get("platform") or None, row.get("track") or None
 
 
 def _expand_calendar(zf: zipfile.ZipFile) -> set[tuple[str, str]]:
@@ -224,9 +234,10 @@ def _import_stop_times(con: sqlite3.Connection, zf: zipfile.ZipFile, feed: Stati
             if stop_id in coords:
                 extent.include_point(*coords[stop_id])
             dist = r.get("shape_dist_traveled")
-            yield ti, int(r["stop_sequence"]), stop_id, arr, dep, float(dist) if dist else None
+            yield (ti, int(r["stop_sequence"]), stop_id, arr, dep, float(dist) if dist else None,
+                   *_platform_and_track(r))
 
-    con.executemany("INSERT INTO stop_times VALUES(?,?,?,?,?,?)", rows())
+    con.executemany("INSERT INTO stop_times VALUES(?,?,?,?,?,?,?,?)", rows())
     con.executemany(
         "UPDATE trips SET first_s=?, last_s=? WHERE trip_idx=?",
         ((int(e.first_departure_s), int(e.last_arrival_s), ti) for ti, e in extents.items()),
@@ -572,7 +583,8 @@ class StaticData:
         for chunk in _in_chunks(trip_idxs):
             rows = con.execute(
                 f"""
-                SELECT st.trip_idx, st.seq, st.stop_id, s.name, s.lat, s.lon, st.arr_s, st.dep_s, st.dist
+                SELECT st.trip_idx, st.seq, st.stop_id, s.name, s.lat, s.lon, st.arr_s, st.dep_s, st.dist,
+                       st.platform, st.track
                 FROM stop_times st JOIN stops s ON s.stop_id = st.stop_id
                 WHERE st.trip_idx IN ({_placeholders(chunk)})
                 ORDER BY st.trip_idx, st.seq

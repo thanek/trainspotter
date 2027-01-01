@@ -284,7 +284,7 @@ html, body {
 
 .dialog-close:hover { background: rgba(127, 127, 127, 0.15); }
 
-.route-legend { display: flex; gap: 8px; margin: 0; padding: 0 16px 8px; font-size: 12px; }
+.route-legend { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 0 16px 8px; font-size: 12px; }
 
 .route-stops {
   list-style: none;
@@ -343,6 +343,15 @@ html, body {
 .route-stop.current .route-dot { background: var(--confirmed); }
 .route-stop.current .route-stop-name,
 .route-stop.next .route-stop-name { font-weight: 600; }
+
+.platform {
+  display: block;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.platform-note { font-size: 11px; }
 
 .route-stop-label {
   display: block;

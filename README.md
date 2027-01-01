@@ -96,11 +96,15 @@ Nic nie jest liczone w tle. Każde zapytanie wykonuje poniższe kroki tylko dla 
 Przy bbox o przekątnej powyżej 150 km działa tryb `overview`: interpolacja po linii prostej, bez źródeł GPS.
 
 Rozkład jest odświeżany leniwie. Jeśli baza jest starsza niż 24 h, przy kolejnym zapytaniu
-rusza import w tle. Do czasu jego zakończenia używana jest stara baza.
+rusza import w tle. Do czasu jego zakończenia używana jest stara baza,
+chyba że aktualizacja aplikacji zmieniła jej schemat – wtedy API odpowiada `503` do końca importu.
 
 ## Źródła danych
 
 - Rozkład: [mkuran.pl/gtfs – Polish Trains](https://mkuran.pl/gtfs/) (dane PKP PLK, warunki ponownego wykorzystania PKP PLK i KM).
+- Perony i tory (`platform`, `track` przy postojach i na tablicy stacji) pochodzą z rozkładu. PLK nie udostępnia ich na żywo,
+  a pola w `updates.json` to kopia rozkładu, więc zmiany peronu nie są widoczne. Przy braku danych, w tym dla WKD
+  i objazdów, mają wartość `null`.
 - Dane live: `updates.json` z tego samego serwisu (CC BY 4.0 + warunki PKP PLK).
   Bywa, że feed nie aktualizuje się przez ponad godzinę. Feed starszy niż 15 min jest pomijany i system przechodzi na sam rozkład.
 - WKD: rozkład `wkd.zip` i prognozy odjazdów `wkd.pb` (GTFS-RT) z tego samego serwisu (CC0). Rozkład trafia do tej samej

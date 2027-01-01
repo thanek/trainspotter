@@ -267,7 +267,7 @@ async def _usable_snapshot(now: float) -> LiveView | None:
 
 def _require_static() -> None:
     static.ensure_fresh()
-    if not static.ready:
+    if not (static.ready and static.schema_is_current()):
         raise NotReady()
 
 
@@ -313,6 +313,7 @@ def _stop_view(s: StopPoint, progress: str, has_live: bool, station_id: str | No
         "arrivalDelayMinutes": _delay_minutes(s.arr, s.scheduled_arr),
         "departureDelayMinutes": _delay_minutes(s.dep, s.scheduled_dep),
         "timeBasis": _time_basis(s, has_live),
+        "platform": s.platform, "track": s.track,
         "progress": progress,
     }
 
@@ -507,6 +508,8 @@ def _board_entry(run: _Run, static_stops: list, tl: list[StopPoint], idx: int | 
         "time": iso(actual),
         "delayMinutes": _delay_minutes(actual, scheduled) if actual is not None else None,
         "timeBasis": _time_basis(call, run.live is not None) if call else "schedule",
+        "platform": call.platform if call else None,
+        "track": call.track if call else None,
         "status": status,
     }
 
