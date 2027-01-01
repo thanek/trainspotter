@@ -10,6 +10,7 @@ import httpx
 from google.transit import gtfs_realtime_pb2
 
 from ..caching import AsyncCache
+from ..compute import compute
 from ..config import settings
 from ..geo import BBox
 from ..search import expand_slash_numbers
@@ -96,7 +97,7 @@ class GtfsRtSource(GpsSource):
         return response.content
 
     async def _download_hints(self) -> HintLookup:
-        return await asyncio.to_thread(self._read_hints, await self._download(self._timetable_url))
+        return await compute(self._read_hints, await self._download(self._timetable_url))
 
     async def _download_positions(self) -> list[GpsFix]:
         hint_for, raw = await asyncio.gather(self._hints.get(), self._download(self._positions_url))

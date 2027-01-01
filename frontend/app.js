@@ -14,6 +14,7 @@ const MANUAL_LOCATE_TIMEOUT_MS = 20000;
 const REFRESH_INTERVAL_MS = 20000;
 const GPS_PENDING_REFRESH_MS = 2000;
 const MOVE_DEBOUNCE_MS = 300;
+const ROUTE_TIMEOUT_MS = 20000;
 const LATE_THRESHOLD_MIN = 5;
 const LABELS_MIN_ZOOM = 10;
 const COVERAGE_MARGIN_KM = 30;
@@ -274,9 +275,25 @@ function shareButtonHtml(url) {
   return url ? `<button type="button" class="share-button" data-url="${escapeHtml(url)}">Udostępnij</button>` : "";
 }
 
+let loadingRouteTrainId = null;
+let failedRouteTrainId = null;
+
+function routeButtonText(trainId) {
+  if (trainId === loadingRouteTrainId) return "Pobieram…";
+  return trainId === failedRouteTrainId ? "Ponów trasę" : "Trasa";
+}
+
 function routeButtonHtml(trainId) {
   if (!trainId) return "";
-  return `<button type="button" class="route-button" data-train-id="${escapeHtml(trainId)}">Trasa</button>`;
+  const loading = trainId === loadingRouteTrainId;
+  return `<button type="button" class="route-button${loading ? " loading" : ""}" aria-busy="${loading}"
+    data-train-id="${escapeHtml(trainId)}">${routeButtonText(trainId)}</button>`;
+}
+
+function redrawRouteButtons() {
+  for (const button of document.querySelectorAll(".route-button")) {
+    button.outerHTML = routeButtonHtml(button.dataset.trainId);
+  }
 }
 
 function trainActionsHtml(train, url) {
@@ -1062,12 +1079,29 @@ function renderRouteDialog(detail) {
 }
 
 async function fetchTrainDetail(trainId) {
-  const res = await fetch(`/api/v1/trains/${encodeURIComponent(trainId)}`);
+  const res = await fetch(`/api/v1/trains/${encodeURIComponent(trainId)}`,
+    { signal: AbortSignal.timeout(ROUTE_TIMEOUT_MS) });
   return res.ok ? res.json() : null;
 }
 
+async function loadRouteWithFeedback(trainId) {
+  loadingRouteTrainId = trainId;
+  failedRouteTrainId = null;
+  redrawRouteButtons();
+  const detail = await fetchTrainDetail(trainId).catch(() => null);
+  if (loadingRouteTrainId !== trainId) return null;
+  loadingRouteTrainId = null;
+  if (!detail?.summary) {
+    failedRouteTrainId = trainId;
+    statusEl.textContent = "Nie udało się pobrać trasy pociągu.";
+  }
+  redrawRouteButtons();
+  return detail;
+}
+
 async function openRouteDialog(trainId) {
-  const detail = await fetchTrainDetail(trainId);
+  if (trainId === loadingRouteTrainId) return;
+  const detail = await loadRouteWithFeedback(trainId);
   if (!detail?.summary) return;
   routeDialogTrainId = trainId;
   renderRouteDialog(detail);

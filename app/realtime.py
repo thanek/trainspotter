@@ -11,6 +11,7 @@ from typing import Callable
 
 import httpx
 
+from .compute import compute
 from .config import settings
 
 log = logging.getLogger(__name__)
@@ -140,7 +141,7 @@ class LiveFeed:
         if r.status_code == httpx.codes.NOT_MODIFIED:
             return
         r.raise_for_status()
-        self.snapshot = await asyncio.to_thread(self._parse, r.content)
+        self.snapshot = await compute(self._parse, r.content)
         self._etag = r.headers.get("etag")
 
     async def _refresh(self) -> None:

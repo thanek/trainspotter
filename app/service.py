@@ -9,6 +9,7 @@ from datetime import date, datetime, timedelta
 from typing import Callable, NamedTuple
 
 from . import wkd
+from .compute import compute
 from .config import settings
 from .estimator import Estimate, StopPoint, build_detour_timeline, build_timeline, estimate, stop_progress
 from .geo import BBox, Polyline
@@ -200,10 +201,11 @@ async def _fetch_from(src: GpsSource) -> tuple[list[GpsFix], bool]:
         return [], False
 
 
-async def _fresh_fixes(now: float, bbox: BBox | None) -> tuple[list[GpsFix], bool]:
+async def _fresh_fixes(now: float, bbox: BBox | None, agency_id: str | None) -> tuple[list[GpsFix], bool]:
     if abs(time.time() - now) > settings.gps_fix_max_age_s:
         return [], False
-    covering = [s for s in SOURCES if bbox is None or s.coverage.intersects(bbox)]
+    covering = [s for s in SOURCES
+                if (bbox is None or s.coverage.intersects(bbox)) and agency_id in (None, s.agency_id)]
     results = await asyncio.gather(*(_fetch_from(s) for s in covering))
     fixes = [fix for found, _ in results for fix in found if now - fix.observed_at <= settings.gps_fix_max_age_s]
     return fixes, any(pending for _, pending in results)
@@ -231,14 +233,15 @@ def _match_gps(fixes: list[GpsFix], now: float, snapshot: LiveView | None) -> di
     return match_fixes(candidates, fixes)
 
 
-async def read_gps(now: float, snapshot: LiveView | None, bbox: BBox | None = None) -> GpsReading:
-    fixes, pending = await _fresh_fixes(now, bbox)
-    by_train = await asyncio.to_thread(_match_gps, fixes, now, snapshot) if fixes else {}
+async def read_gps(now: float, snapshot: LiveView | None, bbox: BBox | None = None,
+                   agency_id: str | None = None) -> GpsReading:
+    fixes, pending = await _fresh_fixes(now, bbox, agency_id)
+    by_train = await compute(_match_gps, fixes, now, snapshot) if fixes else {}
     return GpsReading(by_train, pending)
 
 
-async def gps_by_train(now: float, snapshot: LiveView | None) -> dict[str, GpsFix]:
-    return (await read_gps(now, snapshot)).by_train
+async def gps_by_train(now: float, snapshot: LiveView | None, agency_id: str | None = None) -> dict[str, GpsFix]:
+    return (await read_gps(now, snapshot, agency_id=agency_id)).by_train
 
 
 def _schedule_status() -> dict:
@@ -290,7 +293,7 @@ async def trains_in_bbox(bbox: BBox, now: float | None = None, include_bus: bool
 
     snapshot = await _usable_snapshot(now)
     gps = GpsReading({}) if overview else await read_gps(now, snapshot, bbox)
-    features = await asyncio.to_thread(locate_trains, bbox, now, snapshot, gps.by_train, overview, include_bus)
+    features = await compute(locate_trains, bbox, now, snapshot, gps.by_train, overview, include_bus)
 
     return {
         "type": "FeatureCollection",
@@ -359,15 +362,24 @@ def _detail(train_id: str, now: float, snapshot: LiveView | None, gps: dict[str,
         }
 
 
+def _agency_of(train_id: str) -> str | None:
+    _, _, trip_id = parse_train_id(train_id)
+    with static.connect() as con:
+        trip = static.trip(con, trip_id)
+        return trip["agency_id"] if trip else None
+
+
 async def train_detail(train_id: str, now: float | None = None) -> dict | None:
     _require_static()
     now = now or time.time()
     try:
-        parse_train_id(train_id)
+        agency_id = await compute(_agency_of, train_id)
     except ValueError:
         return None
+    if agency_id is None:
+        return None
     snapshot = await _usable_snapshot(now)
-    return await asyncio.to_thread(_detail, train_id, now, snapshot, await gps_by_train(now, snapshot))
+    return await compute(_detail, train_id, now, snapshot, await gps_by_train(now, snapshot, agency_id))
 
 
 SEARCH_RESULT_LIMIT = 30
@@ -469,7 +481,7 @@ def _nearest_track(lat: float, lon: float) -> dict | None:
 
 async def nearest_track(lat: float, lon: float) -> dict | None:
     _require_static()
-    return await asyncio.to_thread(_nearest_track, lat, lon)
+    return await compute(_nearest_track, lat, lon)
 
 
 def _coverage() -> dict | None:
@@ -484,7 +496,7 @@ def _coverage() -> dict | None:
 
 async def coverage() -> dict | None:
     _require_static()
-    return await asyncio.to_thread(_coverage)
+    return await compute(_coverage)
 
 
 STATION_BOARD_LIMIT = 8
@@ -576,12 +588,12 @@ async def station_board(station_id: str, limit: int = STATION_BOARD_LIMIT,
                         now: float | None = None) -> dict | None:
     _require_static()
     now = now or time.time()
-    return await asyncio.to_thread(_station_board, station_id, now, await _usable_snapshot(now), limit)
+    return await compute(_station_board, station_id, now, await _usable_snapshot(now), limit)
 
 
 async def station_detail(station_id: str) -> dict | None:
     _require_static()
-    return await asyncio.to_thread(_station, station_id)
+    return await compute(_station, station_id)
 
 
 def _search_stations(con: sqlite3.Connection, query: SearchQuery) -> list[dict]:
@@ -626,8 +638,8 @@ async def follow_train(carrier_id: str, number: str, service_day: date | None = 
     _require_static()
     now = now or time.time()
     snapshot = await _usable_snapshot(now)
-    return await asyncio.to_thread(_follow, carrier_id, number, service_day, now, snapshot,
-                                   await gps_by_train(now, snapshot))
+    return await compute(_follow, carrier_id, number, service_day, now, snapshot,
+                         await gps_by_train(now, snapshot, carrier_id))
 
 
 async def search(raw_query: str, now: float | None = None) -> dict:
@@ -637,4 +649,4 @@ async def search(raw_query: str, now: float | None = None) -> dict:
     if not query.tokens:
         return {"stations": [], "results": []}
     snapshot = await _usable_snapshot(now)
-    return await asyncio.to_thread(_search, query, now, snapshot, await gps_by_train(now, snapshot))
+    return await compute(_search, query, now, snapshot, await gps_by_train(now, snapshot))

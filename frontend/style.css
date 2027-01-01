@@ -242,6 +242,12 @@ html, body {
   cursor: pointer;
 }
 
+.route-button.loading { cursor: progress; animation: route-loading 0.8s ease-in-out infinite alternate; }
+
+@keyframes route-loading {
+  to { opacity: 0.45; }
+}
+
 .app-dialog {
   width: min(560px, calc(100vw - 32px));
   max-height: min(85vh, 900px);
